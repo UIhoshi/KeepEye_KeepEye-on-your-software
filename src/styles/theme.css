@@ -22,6 +22,7 @@
   --ink-muted: light-dark(#6c7382, #838b9a);
 
   --accent: light-dark(#1d5bff, #4c82ff);
+  --accent-hover: light-dark(#154ae0, #6394ff);
   --accent-ink: #ffffff;
   --accent-tint: light-dark(#eef3ff, rgba(76, 130, 255, 0.16));
 
@@ -299,6 +300,63 @@ select:focus-visible,
   font-weight: 500;
   color: var(--ink-primary);
   cursor: pointer;
+}
+
+.lang-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding-inline: 8px 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-input);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.lang-picker:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--hairline-strong);
+  color: var(--ink-primary);
+}
+.lang-picker:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.lang-picker-icon {
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.lang-select {
+  height: 28px;
+  max-width: 118px;
+  padding-inline: 0 2px;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  cursor: pointer;
+  outline: none;
+  text-overflow: ellipsis;
+}
+.lang-select option {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+
+@media (max-width: 1120px) {
+  .topbar {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  .living-tab {
+    padding: 4px 9px;
+  }
+  .lang-select {
+    max-width: 96px;
+  }
 }
 
 .icon-btn {
@@ -643,20 +701,29 @@ select:focus-visible,
   background: var(--accent-tint);
   border-color: light-dark(rgba(29, 91, 255, 0.28), rgba(76, 130, 255, 0.4));
 }
+.tactile-btn.pinned:hover:not(:disabled) {
+  background: light-dark(#dfe9ff, rgba(76, 130, 255, 0.24));
+  border-color: light-dark(rgba(29, 91, 255, 0.42), rgba(76, 130, 255, 0.55));
+  color: var(--accent);
+}
 .tactile-btn.danger {
   color: var(--blocked);
   border-color: light-dark(rgba(201, 52, 44, 0.28), rgba(248, 113, 113, 0.35));
 }
 .tactile-btn.danger:hover:not(:disabled) {
   background: var(--blocked-tint);
+  border-color: light-dark(rgba(201, 52, 44, 0.42), rgba(248, 113, 113, 0.55));
+  color: var(--blocked);
 }
 .tactile-btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink);
 }
 .tactile-btn.primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--accent-ink);
 }
 
 /* Native accessible switch (modern-web-guidance `switch` + RK4 tactile feel) */

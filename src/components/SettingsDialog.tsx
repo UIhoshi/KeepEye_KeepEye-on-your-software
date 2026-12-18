@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { LANGUAGE_OPTIONS, useI18n, type LangCode } from "../i18n";
+import { LANGUAGE_OPTIONS, useI18n, type LangPref } from "../i18n";
 import type { CloseBehavior } from "../types";
 import { LivingTabs } from "./LivingTabs";
 
@@ -21,7 +21,8 @@ export function SettingsDialog({
   onChangeCloseBehavior,
   onChangeThemePref,
 }: SettingsDialogProps) {
-  const { lang, setLang, t } = useI18n();
+  const { lang, langPref, setLangPref, t } = useI18n();
+  const activeLangLabel = LANGUAGE_OPTIONS.find((opt) => opt.code === lang)?.label ?? "English";
   const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -87,10 +88,13 @@ export function SettingsDialog({
           <select
             id="ql-lang-select"
             className="time-select"
-            style={{ minWidth: 160 }}
-            value={lang}
-            onChange={(e) => setLang(e.target.value as LangCode)}
+            style={{ minWidth: 190 }}
+            value={langPref}
+            onChange={(e) => setLangPref(e.target.value as LangPref)}
           >
+            <option value="auto">
+              {t.langAuto} · {activeLangLabel}
+            </option>
             {LANGUAGE_OPTIONS.map((opt) => (
               <option key={opt.code} value={opt.code}>
                 {opt.label}

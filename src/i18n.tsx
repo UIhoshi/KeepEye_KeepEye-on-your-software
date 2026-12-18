@@ -1,16 +1,17 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 export type LangCode = "zh-CN" | "zh-TW" | "en" | "ja" | "ko" | "de" | "fr" | "es";
+export type LangPref = "auto" | LangCode;
 
-export const LANGUAGE_OPTIONS: { code: LangCode; label: string }[] = [
-  { code: "zh-CN", label: "简体中文" },
-  { code: "zh-TW", label: "繁體中文" },
-  { code: "en", label: "English" },
-  { code: "ja", label: "日本語" },
-  { code: "ko", label: "한국어" },
-  { code: "de", label: "Deutsch" },
-  { code: "fr", label: "Français" },
-  { code: "es", label: "Español" },
+export const LANGUAGE_OPTIONS: { code: LangCode; label: string; shortLabel: string }[] = [
+  { code: "en", label: "English", shortLabel: "EN" },
+  { code: "zh-CN", label: "简体中文", shortLabel: "简中" },
+  { code: "zh-TW", label: "繁體中文", shortLabel: "繁中" },
+  { code: "ja", label: "日本語", shortLabel: "日本語" },
+  { code: "ko", label: "한국어", shortLabel: "한국어" },
+  { code: "de", label: "Deutsch", shortLabel: "DE" },
+  { code: "fr", label: "Français", shortLabel: "FR" },
+  { code: "es", label: "Español", shortLabel: "ES" },
 ];
 
 export interface Messages {
@@ -81,6 +82,7 @@ export interface Messages {
   confirmTerminate: string;
   settingsTitle: string;
   settingsLang: string;
+  langAuto: string;
   settingsClose: string;
   closeAsk: string;
   closeTray: string;
@@ -177,6 +179,7 @@ const zhCN: Messages = {
   confirmTerminate: "确认结束",
   settingsTitle: "设定",
   settingsLang: "界面语言",
+  langAuto: "跟随系统",
   settingsClose: "点击关闭按钮时",
   closeAsk: "每次询问",
   closeTray: "缩小到托盘",
@@ -280,6 +283,7 @@ const zhTW: Messages = {
   confirmTerminate: "確認結束",
   settingsTitle: "設定",
   settingsLang: "介面語言",
+  langAuto: "跟隨系統",
   settingsClose: "點擊關閉按鈕時",
   closeAsk: "每次詢問",
   closeTray: "縮小到系統匣",
@@ -383,6 +387,7 @@ const en: Messages = {
   confirmTerminate: "End Process",
   settingsTitle: "Settings",
   settingsLang: "Language",
+  langAuto: "Auto (System)",
   settingsClose: "When closing window",
   closeAsk: "Always ask",
   closeTray: "Minimize to tray",
@@ -471,6 +476,7 @@ const ja: Messages = {
   confirmTerminate: "強制終了",
   settingsTitle: "設定",
   settingsLang: "表示言語",
+  langAuto: "システム自動",
   settingsClose: "閉じるボタンの動作",
   closeAsk: "毎回確認",
   closeTray: "トレイに最小化",
@@ -556,6 +562,7 @@ const ko: Messages = {
   confirmTerminate: "프로세스 종료",
   settingsTitle: "설정",
   settingsLang: "언어",
+  langAuto: "시스템 자동",
   settingsClose: "창 닫기 동작",
   closeAsk: "매번 묻기",
   closeTray: "트레이로 최소화",
@@ -628,6 +635,7 @@ const de: Messages = {
   cancel: "Abbrechen",
   settingsTitle: "Einstellungen",
   settingsLang: "Sprache",
+  langAuto: "Auto (System)",
   settingsClose: "Beim Schließen des Fensters",
   closeAsk: "Immer fragen",
   closeTray: "In Tray minimieren",
@@ -688,6 +696,7 @@ const fr: Messages = {
   cancel: "Annuler",
   settingsTitle: "Paramètres",
   settingsLang: "Langue",
+  langAuto: "Auto (Système)",
   settingsClose: "À la fermeture",
   closeAsk: "Toujours demander",
   closeTray: "Réduire dans la zone",
@@ -748,6 +757,7 @@ const es: Messages = {
   cancel: "Cancelar",
   settingsTitle: "Ajustes",
   settingsLang: "Idioma",
+  langAuto: "Auto (Sistema)",
   settingsClose: "Al cerrar la ventana",
   closeAsk: "Preguntar siempre",
   closeTray: "Minimizar a bandeja",
@@ -780,41 +790,102 @@ const DICT: Record<LangCode, Messages> = {
   es,
 };
 
-function readInitialLang(): LangCode {
+function matchLangTag(raw: string): LangCode | null {
+  const tag = raw.trim().toLowerCase().replace(/_/g, "-");
+  if (!tag) return null;
+  if (tag.startsWith("zh")) {
+    if (
+      tag.includes("hant") ||
+      tag.startsWith("zh-tw") ||
+      tag.startsWith("zh-hk") ||
+      tag.startsWith("zh-mo")
+    ) {
+      return "zh-TW";
+    }
+    return "zh-CN";
+  }
+  if (tag.startsWith("ja")) return "ja";
+  if (tag.startsWith("ko")) return "ko";
+  if (tag.startsWith("de")) return "de";
+  if (tag.startsWith("fr")) return "fr";
+  if (tag.startsWith("es")) return "es";
+  if (tag.startsWith("en")) return "en";
+  return null;
+}
+
+export function detectSystemLang(): LangCode {
+  if (typeof navigator === "undefined") return "en";
+  const candidates: string[] = [];
+  if (Array.isArray(navigator.languages)) candidates.push(...navigator.languages);
+  if (navigator.language) candidates.push(navigator.language);
   try {
-    const saved = localStorage.getItem("ql-lang") as LangCode | null;
-    if (saved && saved in DICT) return saved;
+    const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (intlLocale) candidates.push(intlLocale);
+  } catch {
+    // ignore Intl errors
+  }
+  for (const tag of candidates) {
+    const matched = matchLangTag(tag);
+    if (matched) return matched;
+  }
+  return "en";
+}
+
+function readInitialLangPref(): LangPref {
+  try {
+    const saved = (localStorage.getItem("keepeye-lang") ??
+      localStorage.getItem("ql-lang")) as LangPref | null;
+    if (saved === "auto" || (saved && saved in DICT)) {
+      return saved;
+    }
   } catch {
     // ignore storage errors
   }
-  return "zh-CN";
+  return "auto";
 }
 
 interface I18nCtx {
   lang: LangCode;
-  setLang: (code: LangCode) => void;
+  langPref: LangPref;
+  setLang: (code: LangPref) => void;
+  setLangPref: (code: LangPref) => void;
   t: Messages;
 }
 
 const I18nContext = createContext<I18nCtx>({
-  lang: "zh-CN",
+  lang: "en",
+  langPref: "auto",
   setLang: () => {},
-  t: zhCN,
+  setLangPref: () => {},
+  t: en,
 });
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<LangCode>(() =>
-    typeof window !== "undefined" ? readInitialLang() : "zh-CN"
+  const [langPref, setLangPrefState] = useState<LangPref>(() =>
+    typeof window !== "undefined" ? readInitialLangPref() : "auto"
+  );
+  const [systemLang, setSystemLang] = useState<LangCode>(() =>
+    typeof window !== "undefined" ? detectSystemLang() : "en"
   );
 
-  const setLang = (code: LangCode) => {
-    setLangState(code);
+  useEffect(() => {
+    const onLanguageChange = () => {
+      setSystemLang(detectSystemLang());
+    };
+    window.addEventListener("languagechange", onLanguageChange);
+    return () => window.removeEventListener("languagechange", onLanguageChange);
+  }, []);
+
+  const lang: LangCode = langPref === "auto" ? systemLang : langPref;
+
+  const setLangPref = (code: LangPref) => {
+    setLangPrefState(code);
     try {
-      localStorage.setItem("ql-lang", code);
+      localStorage.setItem("keepeye-lang", code);
+      localStorage.removeItem("ql-lang");
     } catch {
       // ignore
     }
-    document.documentElement.lang = code;
   };
 
   useEffect(() => {
@@ -822,7 +893,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, [lang]);
 
   return (
-    <I18nContext.Provider value={{ lang, setLang, t: DICT[lang] }}>
+    <I18nContext.Provider
+      value={{ lang, langPref, setLang: setLangPref, setLangPref, t: DICT[lang] }}
+    >
       {children}
     </I18nContext.Provider>
   );

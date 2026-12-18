@@ -1,5 +1,5 @@
-import { FileText, Moon, Pause, Play, Settings, Sun } from "lucide-react";
-import { useI18n } from "../i18n";
+import { FileText, Globe, Moon, Pause, Play, Settings, Sun } from "lucide-react";
+import { LANGUAGE_OPTIONS, useI18n, type LangPref } from "../i18n";
 import type { SystemStatus, ViewTab } from "../types";
 import { LivingTabs, type TabOption } from "./LivingTabs";
 
@@ -28,7 +28,9 @@ export function TopBar({
   onOpenSettings,
   onElevate,
 }: TopBarProps) {
-  const { t } = useI18n();
+  const { lang, langPref, setLangPref, t } = useI18n();
+  const activeLangOption = LANGUAGE_OPTIONS.find((opt) => opt.code === lang);
+  const activeLangLabel = activeLangOption?.shortLabel ?? "EN";
   const isEtw = Boolean(status?.etw_active);
   const isPaused = Boolean(status?.is_paused);
   const ruleCount = status?.active_rule_count ?? 0;
@@ -79,6 +81,25 @@ export function TopBar({
       />
 
       <div className="topbar-right">
+        <div className="lang-picker" title={`${t.settingsLang}: ${activeLangOption?.label ?? "English"}`}>
+          <Globe size={14} className="lang-picker-icon" aria-hidden="true" />
+          <select
+            className="lang-select"
+            aria-label={t.settingsLang}
+            value={langPref}
+            onChange={(e) => setLangPref(e.target.value as LangPref)}
+          >
+            <option value="auto">
+              {t.langAuto} · {activeLangLabel}
+            </option>
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <select
           className="time-select tabular-nums"
           aria-label="Time window"
