@@ -5,6 +5,12 @@ Minimalist, **100% local**, zero-outbound Windows desktop software behavior moni
 
 ---
 
+## Preview / 界面预览
+
+![KeepEye Overview](docs/screenshot-overview.jpg)
+
+---
+
 ## Highlights / 核心特性
 
 - **100% Offline & Zero Outbound** — No telemetry, no cloud calls, no auto-updaters. Strict Tauri CSP (`connect-src 'self' ipc: http://ipc.localhost`). All data stays in `%LOCALAPPDATA%\KeepEye\keepeye.db` (7-day rolling SQLite WAL store).
