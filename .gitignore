@@ -1,0 +1,12 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+
+# Local runtime DB & internal workspace metadata
+.cmap/
+.specify/
+*.log
+*.db
+*.db-wal
+*.db-shm
