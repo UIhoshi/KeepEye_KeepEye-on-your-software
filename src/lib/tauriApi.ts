@@ -5,6 +5,7 @@ import type {
   AppSummary,
   AuditRule,
   CloseBehavior,
+  PermissionInvocation,
   StartupEntry,
   SystemStatus,
 } from "../types";
@@ -220,6 +221,8 @@ function makePreviewDetail(appKey: string): AppDetail {
         bytes: r(18400000),
         is_sensitive: false,
         sensitive_reason: null,
+        is_out_of_scope: false,
+        out_of_scope_reason: null,
       },
       {
         dir_path: "C:\\Users\\App\\Documents",
@@ -231,6 +234,8 @@ function makePreviewDetail(appKey: string): AppDetail {
         bytes: r(9600000),
         is_sensitive: false,
         sensitive_reason: null,
+        is_out_of_scope: true,
+        out_of_scope_reason: "超出归属区访问个人目录 (documents)",
       },
       {
         dir_path: `C:\\ProgramData\\${s.name.replace(".exe", "")}`,
@@ -242,6 +247,8 @@ function makePreviewDetail(appKey: string): AppDetail {
         bytes: r(4200000),
         is_sensitive: false,
         sensitive_reason: null,
+        is_out_of_scope: false,
+        out_of_scope_reason: null,
       },
       {
         dir_path: "C:\\Users\\App\\.ssh",
@@ -253,6 +260,8 @@ function makePreviewDetail(appKey: string): AppDetail {
         bytes: r(24800),
         is_sensitive: true,
         sensitive_reason: "SSH 密钥目录",
+        is_out_of_scope: true,
+        out_of_scope_reason: "跨区访问其他软件或凭据目录 (.ssh)",
       },
       {
         dir_path: "C:\\Users\\App\\AppData\\Local\\Temp",
@@ -264,6 +273,8 @@ function makePreviewDetail(appKey: string): AppDetail {
         bytes: r(1920000),
         is_sensitive: false,
         sensitive_reason: null,
+        is_out_of_scope: false,
+        out_of_scope_reason: null,
       },
     ],
     op_breakdown: {
@@ -328,38 +339,80 @@ function makePreviewDetail(appKey: string): AppDetail {
       {
         id: 1,
         ts: nowSec() - 5,
+        ts_ms: Date.now() - 5123,
         pid: s.pids[0] ?? 4812,
+        exe_path: s.exe_path,
         op_type: "file_read",
         target: "C:\\Users\\App\\.ssh\\config",
         detail: "读取文件 · SSH 密钥目录",
         is_sensitive: true,
+        rule_code: "credential_access",
       },
       {
         id: 2,
         ts: nowSec() - 14,
+        ts_ms: Date.now() - 14284,
         pid: s.pids[0] ?? 4812,
+        exe_path: s.exe_path,
         op_type: "network",
         target: "104.18.24.19:443",
         detail: "TCP → api.cloudsync.example",
         is_sensitive: false,
+        rule_code: null,
       },
       {
         id: 3,
         ts: nowSec() - 29,
+        ts_ms: Date.now() - 29640,
         pid: s.pids[0] ?? 4812,
+        exe_path: s.exe_path,
         op_type: "file_write",
         target: `C:\\Users\\App\\AppData\\Roaming\\${s.name.replace(".exe", "")}\\sync.db`,
         detail: "写入文件",
         is_sensitive: false,
+        rule_code: null,
       },
       {
         id: 4,
         ts: nowSec() - 48,
+        ts_ms: Date.now() - 48102,
         pid: s.pids[0] ?? 4812,
+        exe_path: s.exe_path,
         op_type: "registry",
         target: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
         detail: "读取注册表 · 开机自启项",
         is_sensitive: true,
+        rule_code: "startup_registry_write",
+      },
+    ],
+    permission_invocations: [
+      {
+        id: 101,
+        app_key: s.app_key,
+        exe_path: s.exe_path,
+        category: "privacy",
+        permission_name: "broadFileSystemAccess",
+        target: "广泛文件系统访问",
+        started_at_ms: Date.now() - 3600_120,
+        ended_at_ms: Date.now() - 3500_005,
+        duration_ms: 100_115,
+        status: "completed",
+        severity: "info",
+        detail: "调用广泛文件系统访问",
+      },
+      {
+        id: 102,
+        app_key: s.app_key,
+        exe_path: s.exe_path,
+        category: "boundary",
+        permission_name: "cross_app_data_access",
+        target: "C:\\Users\\App\\.ssh\\config",
+        started_at_ms: Date.now() - 5123,
+        ended_at_ms: Date.now() - 5123,
+        duration_ms: 0,
+        status: "recorded",
+        severity: "high",
+        detail: "跨区访问其他软件或凭据目录 (.ssh)",
       },
     ],
     anomalies: s.app_key === "wechat" || s.app_key === "cloudsync"
@@ -382,6 +435,13 @@ function makePreviewDetail(appKey: string): AppDetail {
           },
         ]
       : [],
+    scope_policy: {
+      auto_allowed_roots: [
+        `C:\\Users\\App\\AppData\\Roaming\\${s.name.replace(".exe", "")}`,
+        `C:\\Users\\App\\AppData\\Local\\${s.name.replace(".exe", "")}`,
+      ],
+      user_allowed_roots: [],
+    },
     permissions: {
       app_key: s.app_key,
       net_blocked: s.is_net_blocked,
@@ -391,10 +451,10 @@ function makePreviewDetail(appKey: string): AppDetail {
         .map((k) => k.split("|")[1]),
       startup_entries: startup,
       privacy_capabilities: [
-        { capability: "webcam", label: "摄像头", global_allowed: true, last_used_start: null, last_used_stop: null, settings_uri: "ms-settings:privacy-webcam", can_toggle: true },
-        { capability: "microphone", label: "麦克风", global_allowed: true, last_used_start: null, last_used_stop: null, settings_uri: "ms-settings:privacy-microphone", can_toggle: true },
-        { capability: "location", label: "位置信息", global_allowed: false, last_used_start: null, last_used_stop: null, settings_uri: "ms-settings:privacy-location", can_toggle: true },
-        { capability: "broadFileSystemAccess", label: "广泛文件系统访问", global_allowed: true, last_used_start: nowSec() - 3600, last_used_stop: nowSec() - 3500, settings_uri: "ms-settings:privacy-broadfilesystemaccess", can_toggle: true },
+        { capability: "webcam", label: "摄像头", global_allowed: true, last_used_start: null, last_used_stop: null, last_used_start_ms: null, last_used_stop_ms: null, in_use: false, settings_uri: "ms-settings:privacy-webcam", can_toggle: true },
+        { capability: "microphone", label: "麦克风", global_allowed: true, last_used_start: null, last_used_stop: null, last_used_start_ms: null, last_used_stop_ms: null, in_use: false, settings_uri: "ms-settings:privacy-microphone", can_toggle: true },
+        { capability: "location", label: "位置信息", global_allowed: false, last_used_start: null, last_used_stop: null, last_used_start_ms: null, last_used_stop_ms: null, in_use: false, settings_uri: "ms-settings:privacy-location", can_toggle: true },
+        { capability: "broadFileSystemAccess", label: "广泛文件系统访问", global_allowed: true, last_used_start: nowSec() - 3600, last_used_stop: nowSec() - 3500, last_used_start_ms: Date.now() - 3600_120, last_used_stop_ms: Date.now() - 3500_005, in_use: false, settings_uri: "ms-settings:privacy-broadfilesystemaccess", can_toggle: true },
       ],
       services: [],
       is_elevated: s.is_elevated_proc,
@@ -404,6 +464,7 @@ function makePreviewDetail(appKey: string): AppDetail {
       active_pids: s.pids,
       components: s.components,
       is_protected: false,
+      net_warnings: [],
     },
   };
 }
@@ -587,5 +648,24 @@ export const api = {
   async performCloseAction(action: "tray" | "exit", remember: boolean): Promise<void> {
     if (isTauriRuntime) return invoke("perform_close_action", { action, remember });
     if (remember) previewCloseBehavior = action;
+  },
+
+  async markFrontendReady(): Promise<void> {
+    if (isTauriRuntime) return invoke("mark_frontend_ready");
+  },
+
+  async getPermissionInvocations(appKey: string, hours = 24, limit = 200): Promise<PermissionInvocation[]> {
+    if (isTauriRuntime) return invoke("get_permission_invocations", { appKey, hours, limit });
+    return [];
+  },
+
+  async addAppAllowedScope(appKey: string, dirPrefix: string): Promise<string[]> {
+    if (isTauriRuntime) return invoke("add_app_allowed_scope", { appKey, dirPrefix });
+    return [dirPrefix];
+  },
+
+  async removeAppAllowedScope(appKey: string, dirPrefix: string): Promise<string[]> {
+    if (isTauriRuntime) return invoke("remove_app_allowed_scope", { appKey, dirPrefix });
+    return [];
   },
 };

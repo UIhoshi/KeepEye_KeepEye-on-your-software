@@ -179,8 +179,15 @@ fn known_suite_match(lower_name: &str, lower_path: &str, lower_product: &str) ->
     }
     if lower_name.starts_with("feishu")
         || lower_name.starts_with("lark")
+        || lower_name.contains("larkshell")
+        || lower_name.contains("larkwebview")
+        || lower_name.contains("larkhelper")
+        || lower_name.contains("feishuhelper")
         || lower_path.contains(r"\feishu\")
         || lower_path.contains(r"\lark\")
+        || lower_path.contains(r"\larkshell\")
+        || lower_path.contains(r"\bytedance\lark\")
+        || lower_path.contains(r"\bytedance\feishu\")
     {
         return Some("Feishu");
     }
@@ -252,7 +259,7 @@ fn clean_product_name(raw: &str) -> Option<String> {
     Some(s)
 }
 
-fn install_root_for(exe_path: &str) -> Option<(String, String)> {
+pub fn install_root_for(exe_path: &str) -> Option<(String, String)> {
     let cleaned = exe_path.trim().replace('/', "\\");
     let parts: Vec<&str> = cleaned.split('\\').filter(|s| !s.is_empty()).collect();
     if parts.len() < 4 {
@@ -273,7 +280,7 @@ fn install_root_for(exe_path: &str) -> Option<(String, String)> {
         let take = if parts.len() >= 5
             && matches!(
                 p2.as_str(),
-                "google" | "microsoft" | "tencent" | "adobe" | "jetbrains" | "mozilla" | "valve" | "baidu" | "kingsoft"
+                "google" | "microsoft" | "tencent" | "adobe" | "jetbrains" | "mozilla" | "valve" | "baidu" | "kingsoft" | "bytedance"
             )
         {
             4
@@ -298,6 +305,13 @@ fn install_root_for(exe_path: &str) -> Option<(String, String)> {
         if kind == "local" && p5 == "programs" && parts.len() >= 8 {
             let root = parts[..7].join("\\");
             return Some((root.to_ascii_lowercase(), parts[6].to_string()));
+        }
+        if kind == "local"
+            && (p5.starts_with("lark") || p5.starts_with("feishu"))
+            && parts.len() >= 7
+        {
+            let root = parts[..6].join("\\");
+            return Some((root.to_ascii_lowercase(), parts[5].to_string()));
         }
         if matches!(kind.as_str(), "local" | "roaming")
             && !matches!(p5.as_str(), "temp" | "microsoft" | "packages" | "programs")
@@ -654,6 +668,382 @@ pub fn classify_boundary_anomaly(
         }
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutOfScopeMatch {
+    pub rule_code: &'static str,
+    pub severity: &'static str,
+    pub reason: String,
+}
+
+fn norm_win_dir(p: &str) -> String {
+    p.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_string()
+}
+
+fn path_starts_with_dir(path_low: &str, dir_low: &str) -> bool {
+    if dir_low.is_empty() {
+        return false;
+    }
+    if path_low == dir_low {
+        return true;
+    }
+    if path_low.starts_with(dir_low) {
+        return path_low.as_bytes().get(dir_low.len()) == Some(&b'\\');
+    }
+    false
+}
+
+fn is_shared_user_dir(dir_low: &str) -> bool {
+    let parts: Vec<&str> = dir_low.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.len() == 4 && parts[1] == "users" {
+        return matches!(
+            parts[3],
+            "desktop" | "downloads" | "documents" | "pictures" | "videos" | "music" | "onedrive"
+        );
+    }
+    false
+}
+
+fn extract_user_profile_from_paths(exe_paths: &[String]) -> Option<String> {
+    if let Some(up) = std::env::var_os("USERPROFILE") {
+        let s = norm_win_dir(&up.to_string_lossy());
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    for exe in exe_paths {
+        let norm = norm_win_dir(exe);
+        let parts: Vec<&str> = norm.split('\\').filter(|s| !s.is_empty()).collect();
+        if parts.len() >= 3 && parts[1].eq_ignore_ascii_case("users") {
+            return Some(parts[..3].join("\\"));
+        }
+    }
+    None
+}
+
+fn normalized_brand_tokens(app_name: &str, exe_paths: &[String]) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut push_tok = |raw: &str| {
+        let t = raw
+            .trim()
+            .trim_end_matches(".exe")
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect::<String>();
+        if t.len() >= 3
+            && !matches!(
+                t.as_str(),
+                "exe" | "app" | "bin" | "win" | "x64" | "x86" | "program" | "files" | "local" | "roaming" | "users" | "application" | "microsoft" | "windows"
+            )
+            && !tokens.contains(&t)
+        {
+            tokens.push(t);
+        }
+    };
+
+    push_tok(app_name);
+    for w in app_name.split_whitespace() {
+        push_tok(w);
+    }
+    let low_name = app_name.to_ascii_lowercase();
+    if low_name.contains("wechat") || low_name.contains("weixin") {
+        push_tok("tencent");
+        push_tok("wechat");
+        push_tok("xwechat");
+    } else if low_name.contains("feishu") || low_name.contains("lark") {
+        push_tok("lark");
+        push_tok("larkshell");
+        push_tok("feishu");
+        push_tok("bytedance");
+    } else if low_name.contains("chrome") {
+        push_tok("google");
+        push_tok("chrome");
+    } else if low_name.contains("edge") {
+        push_tok("edge");
+    } else if low_name.contains("code") && low_name.contains("visual studio") {
+        push_tok("code");
+        push_tok("vscode");
+    } else if low_name == "qq" || low_name == "qq.exe" {
+        push_tok("tencent");
+        push_tok("qqnt");
+    }
+
+    for exe in exe_paths {
+        if let Some((root, label)) = install_root_for(exe) {
+            push_tok(&label);
+            let parts: Vec<&str> = root.split('\\').filter(|s| !s.is_empty()).collect();
+            if parts.len() >= 4 && (parts[1] == "program files" || parts[1] == "program files (x86)") {
+                push_tok(parts[2]);
+            }
+        }
+    }
+    tokens
+}
+
+pub fn derive_auto_allowed_roots(app_name: &str, exe_paths: &[String]) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    let mut add_root = |raw: String| {
+        let norm = norm_win_dir(&raw);
+        if norm.len() < 4 {
+            return;
+        }
+        let low = norm.to_ascii_lowercase();
+        if is_shared_user_dir(&low) {
+            return;
+        }
+        if !roots.iter().any(|r| r.eq_ignore_ascii_case(&norm)) {
+            roots.push(norm);
+        }
+    };
+
+    for exe in exe_paths {
+        let norm = norm_win_dir(exe);
+        if let Some((root, _)) = install_root_for(&norm) {
+            // Preserve casing from original exe path prefix
+            let len = root.len().min(norm.len());
+            if norm.is_char_boundary(len) {
+                add_root(norm[..len].to_string());
+            } else {
+                add_root(root);
+            }
+        } else if let Some(parent) = Path::new(&norm).parent() {
+            let p_str = parent.to_string_lossy().to_string();
+            let p_low = p_str.to_ascii_lowercase();
+            if !is_shared_user_dir(&p_low)
+                && !p_low.ends_with(r"\windows\system32")
+                && !p_low.ends_with(r"\windows\syswow64")
+            {
+                add_root(p_str);
+            }
+        }
+    }
+
+    let tokens = normalized_brand_tokens(app_name, exe_paths);
+    let user_profile = extract_user_profile_from_paths(exe_paths);
+
+    // Known suite data locations
+    let low_name = app_name.to_ascii_lowercase();
+    if let Some(ref up) = user_profile {
+        if low_name.contains("wechat") || low_name.contains("weixin") {
+            add_root(format!(r"{}\AppData\Roaming\Tencent\WeChat", up));
+            add_root(format!(r"{}\AppData\Local\Tencent\WeChat", up));
+            add_root(format!(r"{}\Documents\WeChat Files", up));
+            add_root(format!(r"{}\Documents\xwechat_files", up));
+        } else if low_name.contains("feishu") || low_name.contains("lark") {
+            add_root(format!(r"{}\AppData\Roaming\LarkShell", up));
+            add_root(format!(r"{}\AppData\Local\LarkShell", up));
+            add_root(format!(r"{}\AppData\Roaming\Lark", up));
+            add_root(format!(r"{}\AppData\Local\Lark", up));
+            add_root(format!(r"{}\AppData\Roaming\Feishu", up));
+            add_root(format!(r"{}\AppData\Local\Feishu", up));
+            add_root(format!(r"{}\AppData\Roaming\ByteDance", up));
+        } else if low_name.contains("chrome") {
+            add_root(format!(r"{}\AppData\Local\Google\Chrome", up));
+        } else if low_name.contains("edge") {
+            add_root(format!(r"{}\AppData\Local\Microsoft\Edge", up));
+        } else if low_name.contains("visual studio code") || low_name == "code.exe" {
+            add_root(format!(r"{}\AppData\Roaming\Code", up));
+            add_root(format!(r"{}\.vscode", up));
+        } else if low_name == "qq" || low_name == "qq.exe" {
+            add_root(format!(r"{}\AppData\Roaming\Tencent\QQ", up));
+            add_root(format!(r"{}\Documents\Tencent Files", up));
+        }
+
+        // Token-matched folders under AppData\Roaming, AppData\Local, AppData\LocalLow, ProgramData
+        let mut bases = vec![
+            format!(r"{}\AppData\Roaming", up),
+            format!(r"{}\AppData\Local", up),
+            format!(r"{}\AppData\LocalLow", up),
+        ];
+        if let Some(pd) = std::env::var_os("PROGRAMDATA") {
+            bases.push(norm_win_dir(&pd.to_string_lossy()));
+        } else {
+            bases.push(r"C:\ProgramData".to_string());
+        }
+        for tok in &tokens {
+            if tok.len() >= 3 && !matches!(tok.as_str(), "google" | "microsoft" | "tencent" | "bytedance") {
+                for base in &bases {
+                    add_root(format!(r"{}\{}", base, tok));
+                }
+            }
+        }
+    }
+
+    roots.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    roots.truncate(24);
+    roots
+}
+
+fn is_benign_shared_runtime_path(low: &str) -> bool {
+    if low.starts_with(r"\registry\")
+        || low.starts_with("hkcu\\")
+        || low.starts_with("hklm\\")
+        || low.starts_with("hkcr\\")
+    {
+        return true;
+    }
+    const SHARED_FRAGMENTS: &[&str] = &[
+        r"\windows\system32",
+        r"\windows\syswow64",
+        r"\windows\winsxs",
+        r"\windows\fonts",
+        r"\windows\globalization",
+        r"\windows\microsoft.net",
+        r"\windows\temp",
+        r"\windows\apppatch",
+        r"\windows\rescache",
+        r"\windows\assembly",
+        r"\windows\systemresources",
+        r"\windows\cursors",
+        r"\program files\common files",
+        r"\program files (x86)\common files",
+        r"\program files (x86)\microsoft\edgewebview",
+        r"\programdata\microsoft\crypto",
+        r"\programdata\microsoft\windows\caches",
+        r"\appdata\local\temp",
+        r"\appdata\local\microsoft\windows\caches",
+        r"\appdata\local\microsoft\windows\inetcache",
+        r"\appdata\local\microsoft\windows\webcache",
+        r"\appdata\local\microsoft\windows\explorer",
+        r"\appdata\local\d3dscache",
+        r"\appdata\local\nvidia",
+        r"\appdata\local\intel",
+        r"\appdata\local\amd",
+        r"\appdata\local\crashdumps",
+        r"\appdata\local\fontconfig",
+        r"\appdata\local\iconcache",
+        r"\ntuser.dat",
+        r"\desktop.ini",
+        r"\thumbs.db",
+    ];
+    SHARED_FRAGMENTS.iter().any(|f| low.contains(f))
+}
+
+fn is_shared_vendor_folder(name_low: &str) -> bool {
+    matches!(
+        name_low,
+        "microsoft" | "nvidia" | "nvidia corporation" | "intel" | "amd" | "edgewebview" | "crashdumps" | "d3dscache" | "temp" | "packages" | "programs" | "common files" | "windowsapps" | "package cache" | "connecteddevicesplatform" | "comms" | "peerdistrepub" | "publishers"
+    )
+}
+
+pub fn classify_out_of_scope_access(
+    app_name: &str,
+    exe_paths: &[String],
+    user_allowed_roots: &[String],
+    target_path: &str,
+    is_write: bool,
+) -> Option<OutOfScopeMatch> {
+    let norm_target = norm_win_dir(target_path);
+    if norm_target.len() < 4 {
+        return None;
+    }
+    let low = norm_target.to_ascii_lowercase();
+
+    // Only inspect absolute drive-letter paths
+    let bytes = low.as_bytes();
+    if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\') {
+        return None;
+    }
+    if is_benign_shared_runtime_path(&low) {
+        return None;
+    }
+
+    let auto_roots = derive_auto_allowed_roots(app_name, exe_paths);
+    for r in auto_roots.iter().chain(user_allowed_roots.iter()) {
+        let r_low = norm_win_dir(r).to_ascii_lowercase();
+        if path_starts_with_dir(&low, &r_low) {
+            return None;
+        }
+    }
+
+    // Match brand tokens inside AppData/ProgramData/Program Files vendor subdirs
+    let brand_tokens = normalized_brand_tokens(app_name, exe_paths);
+    let parts: Vec<&str> = low.split('\\').filter(|s| !s.is_empty()).collect();
+
+    // 1. Cross-app data access (AppData\Roaming\<Other>, AppData\Local\<Other>, ProgramData\<Other>, Program Files\<Other>)
+    if parts.len() >= 6 && parts[1] == "users" && parts[3] == "appdata" && matches!(parts[4], "roaming" | "local" | "locallow") {
+        let folder_idx = if parts[4] == "local" && parts[5] == "programs" { 6 } else { 5 };
+        if let Some(&other_folder) = parts.get(folder_idx) {
+            let matches_self = brand_tokens.iter().any(|t| other_folder.contains(t));
+            if !matches_self && !is_shared_vendor_folder(other_folder) {
+                return Some(OutOfScopeMatch {
+                    rule_code: "cross_app_data_access",
+                    severity: "high",
+                    reason: format!("跨区访问其他软件数据目录 ({})", other_folder),
+                });
+            }
+        }
+    }
+    if parts.len() >= 3 && matches!(parts[1], "programdata" | "program files" | "program files (x86)") {
+        let other_folder = parts[2];
+        let matches_self = brand_tokens.iter().any(|t| other_folder.contains(t));
+        if !matches_self && !is_shared_vendor_folder(other_folder) {
+            return Some(OutOfScopeMatch {
+                rule_code: "cross_app_data_access",
+                severity: "high",
+                reason: format!("跨区访问其他软件目录 ({})", other_folder),
+            });
+        }
+    }
+
+    // 2. Personal user area / sensitive dotfiles outside allowed scope
+    if parts.len() >= 4 && parts[1] == "users" {
+        let sub = parts[3];
+        if matches!(sub, "desktop" | "documents" | "downloads" | "pictures" | "videos" | "music" | "onedrive") {
+            let sev = if is_write { "high" } else { "warn" };
+            return Some(OutOfScopeMatch {
+                rule_code: "user_personal_area_access",
+                severity: sev,
+                reason: format!("超出归属区访问个人目录 ({})", sub),
+            });
+        }
+        if matches!(sub, ".gitconfig" | ".npmrc" | ".env" | ".pypirc" | ".netrc" | ".docker") {
+            return Some(OutOfScopeMatch {
+                rule_code: "user_personal_area_access",
+                severity: "high",
+                reason: format!("超出归属区访问用户配置凭据 ({})", sub),
+            });
+        }
+    }
+
+    // 3. Cross-drive access outside install drive and allowed roots
+    if !exe_paths.is_empty() {
+        let target_drive = bytes[0];
+        let own_drives: Vec<u8> = exe_paths
+            .iter()
+            .filter_map(|p| {
+                let b = p.trim().to_ascii_lowercase().into_bytes();
+                (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then_some(b[0])
+            })
+            .collect();
+        if !own_drives.is_empty() && !own_drives.contains(&target_drive) && target_drive != b'c' {
+            return Some(OutOfScopeMatch {
+                rule_code: "out_of_scope_drive_access",
+                severity: "warn",
+                reason: format!("跨盘符访问非归属区域 ({}:\\)", (target_drive as char).to_ascii_uppercase()),
+            });
+        }
+    }
+
+    None
+}
+
+pub fn validate_scope_dir(dir_path: &str) -> Result<String, String> {
+    let norm = norm_win_dir(dir_path);
+    if norm.len() < 4 || norm.contains('\0') || norm.contains('\r') || norm.contains('\n') {
+        return Err("目录路径非法".to_string());
+    }
+    let bytes = norm.as_bytes();
+    if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\') {
+        return Err("白名单目录必须是带盘符的绝对路径".to_string());
+    }
+    Ok(norm)
 }
 
 pub fn classify_sensitive_path(path: &str) -> Option<String> {
@@ -1112,5 +1502,42 @@ mod tests {
             extract_exe_from_command(r"C:\Tools\sync.exe /bg"),
             Some(r"C:\Tools\sync.exe".to_string())
         );
+    }
+
+    #[test]
+    fn groups_lark_components_into_feishu_suite() {
+        let a = resolve_app_identity("Lark.exe", r"C:\Users\Alice\AppData\Local\Lark\Lark.exe", Some("Lark"), Some("ByteDance"));
+        let b = resolve_app_identity("LarkShell.exe", r"C:\Users\Alice\AppData\Local\Lark\app\LarkShell.exe", None, None);
+        let c = resolve_app_identity("larkwebview.exe", r"C:\Users\Alice\AppData\Local\LarkShell\sdk\larkwebview.exe", None, None);
+        assert_eq!(a.display_name, "Feishu");
+        assert_eq!(a.app_key, b.app_key);
+        assert_eq!(a.app_key, c.app_key);
+        let root = install_root_for(r"C:\Users\Alice\AppData\Local\Lark\app\LarkShell.exe");
+        assert!(root.is_some());
+    }
+
+    #[test]
+    fn detects_out_of_scope_access_and_respects_allowlist() {
+        let exes = vec![r"C:\Program Files\AcmeApp\Acme.exe".to_string()];
+        // Own install dir -> allowed
+        assert!(classify_out_of_scope_access("Acme", &exes, &[], r"C:\Program Files\AcmeApp\data\cfg.json", false).is_none());
+        // Shared Windows runtime -> allowed
+        assert!(classify_out_of_scope_access("Acme", &exes, &[], r"C:\Windows\System32\kernel32.dll", false).is_none());
+        // Cross-app data access -> high
+        let cross = classify_out_of_scope_access("Acme", &exes, &[], r"C:\Users\Alice\AppData\Roaming\Telegram Desktop\tdata\key_datas", false).unwrap();
+        assert_eq!(cross.rule_code, "cross_app_data_access");
+        assert_eq!(cross.severity, "high");
+        // User personal area read -> warn, write -> high
+        let doc_r = classify_out_of_scope_access("Acme", &exes, &[], r"C:\Users\Alice\Documents\secret.xlsx", false).unwrap();
+        assert_eq!(doc_r.rule_code, "user_personal_area_access");
+        assert_eq!(doc_r.severity, "warn");
+        let doc_w = classify_out_of_scope_access("Acme", &exes, &[], r"C:\Users\Alice\Documents\secret.xlsx", true).unwrap();
+        assert_eq!(doc_w.severity, "high");
+        // Cross-drive access -> warn
+        let drv = classify_out_of_scope_access("Acme", &exes, &[], r"D:\Work\private.db", false).unwrap();
+        assert_eq!(drv.rule_code, "out_of_scope_drive_access");
+        // User allowlist suppresses alert
+        let allowed = vec![r"D:\Work".to_string()];
+        assert!(classify_out_of_scope_access("Acme", &exes, &allowed, r"D:\Work\private.db", false).is_none());
     }
 }

@@ -108,6 +108,26 @@ export interface Messages {
   restore: string;
   rulesActive: string;
   onlySensitive: string;
+  invocationsTitle: string;
+  invocationsEmpty: string;
+  inUse: string;
+  completed: string;
+  recorded: string;
+  viewDetail: string;
+  detailTitle: string;
+  filterAll: string;
+  filterFile: string;
+  filterRegistry: string;
+  filterNetwork: string;
+  filterProcess: string;
+  outOfScopeTag: string;
+  scopePolicyTitle: string;
+  scopeAutoLabel: string;
+  scopeUserLabel: string;
+  scopeAddPlaceholder: string;
+  scopeAddBtn: string;
+  allowScopeBtn: string;
+  netWarningsTitle: string;
   ruleLabels: Record<string, string>;
 }
 
@@ -205,6 +225,26 @@ const zhCN: Messages = {
   restore: "还原",
   rulesActive: "当前生效规则",
   onlySensitive: "仅看敏感操作",
+  invocationsTitle: "权限调用逐次记录",
+  invocationsEmpty: "暂无精确权限调用记录",
+  inUse: "调用中",
+  completed: "已结束",
+  recorded: "已记录",
+  viewDetail: "查看",
+  detailTitle: "单次调用详情",
+  filterAll: "全部",
+  filterFile: "文件",
+  filterRegistry: "注册表",
+  filterNetwork: "外联",
+  filterProcess: "子进程",
+  outOfScopeTag: "越区",
+  scopePolicyTitle: "软件合法归属区域（越区检测基准）",
+  scopeAutoLabel: "自动推导区域",
+  scopeUserLabel: "自定义允许区域",
+  scopeAddPlaceholder: "输入绝对目录路径，例如 D:\\Projects",
+  scopeAddBtn: "添加",
+  allowScopeBtn: "将所在目录加入合法区域",
+  netWarningsTitle: "禁网生效环境提醒",
   ruleLabels: {
     installed_apps_scan: "扫描已安装软件列表",
     hardware_fingerprint: "读取硬件/系统唯一指纹",
@@ -213,6 +253,9 @@ const zhCN: Messages = {
     startup_registry_write: "写入开机自启注册表",
     recon_child_process: "拉起系统侦察命令",
     telemetry_domain: "连接遥测/埋点域名",
+    cross_app_data_access: "越区访问其他软件数据目录",
+    user_personal_area_access: "越区访问个人文件/配置目录",
+    out_of_scope_drive_access: "跨盘符访问非归属区域",
   },
 };
 
@@ -308,6 +351,26 @@ const zhTW: Messages = {
   restore: "還原",
   rulesActive: "目前生效規則",
   onlySensitive: "僅看敏感操作",
+  invocationsTitle: "權限呼叫逐次記錄",
+  invocationsEmpty: "暫無精確權限呼叫記錄",
+  inUse: "呼叫中",
+  completed: "已結束",
+  recorded: "已記錄",
+  viewDetail: "檢視",
+  detailTitle: "單次呼叫詳情",
+  filterAll: "全部",
+  filterFile: "檔案",
+  filterRegistry: "登錄檔",
+  filterNetwork: "外連",
+  filterProcess: "子行程",
+  outOfScopeTag: "越區",
+  scopePolicyTitle: "軟體合法歸屬區域（越區偵測基準）",
+  scopeAutoLabel: "自動推導區域",
+  scopeUserLabel: "自訂允許區域",
+  scopeAddPlaceholder: "輸入絕對目錄路徑，例如 D:\\Projects",
+  scopeAddBtn: "新增",
+  allowScopeBtn: "將所在目錄加入合法區域",
+  netWarningsTitle: "禁網生效環境提醒",
   ruleLabels: {
     installed_apps_scan: "掃描已安裝軟體清單",
     hardware_fingerprint: "讀取硬體/系統唯一指紋",
@@ -316,6 +379,9 @@ const zhTW: Messages = {
     startup_registry_write: "寫入開機自啟登錄檔",
     recon_child_process: "啟動系統偵察命令",
     telemetry_domain: "連線遙測/埋點網域",
+    cross_app_data_access: "越區存取其他軟體資料目錄",
+    user_personal_area_access: "越區存取個人檔案/設定目錄",
+    out_of_scope_drive_access: "跨磁碟存取非歸屬區域",
   },
 };
 
@@ -413,6 +479,26 @@ const en: Messages = {
   restore: "Restore",
   rulesActive: "Active rules",
   onlySensitive: "Sensitive only",
+  invocationsTitle: "Per-Invocation Permission History",
+  invocationsEmpty: "No exact permission invocations recorded yet",
+  inUse: "In use",
+  completed: "Ended",
+  recorded: "Recorded",
+  viewDetail: "Inspect",
+  detailTitle: "Invocation Details",
+  filterAll: "All",
+  filterFile: "Files",
+  filterRegistry: "Registry",
+  filterNetwork: "Network",
+  filterProcess: "Process",
+  outOfScopeTag: "Out of scope",
+  scopePolicyTitle: "Allowed Home Scope (Out-of-Scope Baseline)",
+  scopeAutoLabel: "Auto-inferred roots",
+  scopeUserLabel: "Custom allowed roots",
+  scopeAddPlaceholder: "Absolute path, e.g. D:\\Projects",
+  scopeAddBtn: "Add",
+  allowScopeBtn: "Trust parent directory",
+  netWarningsTitle: "Firewall Enforcement Notice",
   ruleLabels: {
     installed_apps_scan: "Scanned installed software list",
     hardware_fingerprint: "Read hardware/system fingerprint",
@@ -421,6 +507,9 @@ const en: Messages = {
     startup_registry_write: "Modified startup Run registry",
     recon_child_process: "Spawned system recon command",
     telemetry_domain: "Contacted telemetry domain",
+    cross_app_data_access: "Out-of-scope access to another app's data",
+    user_personal_area_access: "Out-of-scope access to personal area",
+    out_of_scope_drive_access: "Out-of-scope cross-drive access",
   },
 };
 
@@ -507,6 +596,9 @@ const ja: Messages = {
     startup_registry_write: "自動起動レジストリへの書込",
     recon_child_process: "偵察コマンドの起動",
     telemetry_domain: "テレメトリ通信先への接続",
+    cross_app_data_access: "他アプリのデータ領域への越境アクセス",
+    user_personal_area_access: "個人フォルダ・設定領域への越境アクセス",
+    out_of_scope_drive_access: "許可外ドライブへの越境アクセス",
   },
 };
 
@@ -593,6 +685,9 @@ const ko: Messages = {
     startup_registry_write: "시작 레지스트리 수정",
     recon_child_process: "시스템 조회 명령 실행",
     telemetry_domain: "텔레메트리 도메인 통신",
+    cross_app_data_access: "다른 앱 데이터 영역 교차 접근",
+    user_personal_area_access: "개인 영역/설정 교차 접근",
+    out_of_scope_drive_access: "허용되지 않은 드라이브 접근",
   },
 };
 

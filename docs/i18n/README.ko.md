@@ -12,6 +12,15 @@
 
 ---
 
+## v0.2.0 새로운 기능
+
+- **밀리초 단위 권한 호출 기록 및 개별 조회** — ETW `EventHeader.TimeStamp`와 12개 Windows `ConsentStore` 개인정보 권한(UWP 패키지 앱 포함)의 밀리초 `FILETIME`을 기록하고, 중복 제거 `permission_invocations` 테이블과 필터/검색 가능한 이벤트 표 및 네이티브 `<dialog>` 상세 뷰어를 제공합니다.
+- **양방향 전체 스위트 방화벽 차단 및 기존 TCP 즉시 종료** — 설치 루트, 실행 PID, 관련 서비스에서 모든 구성 요소 `.exe`(Lark/Feishu 포함)를 자동 확장하여 `dir=out` + `dir=in` 규칙(`profile=any`/`interfacetype=any`/`protocol=any`)을 적용하고, `SetTcpEntry`(`MIB_TCP_STATE_DELETE_TCB`)로 기존 TCP 연결을 즉시 끊으며 방화벽/NIC/프록시 진단 경고를 표시합니다.
+- **앱별 영역 이탈 접근 탐지 및 허용 목록** — 앱별 기본 홈 영역(`derive_auto_allowed_roots`)을 자동 추론해 `cross_app_data_access`, `user_personal_area_access`, `out_of_scope_drive_access`를 탐지하고 사용자 정의 허용 디렉터리(`app_allowed_scopes`)를 지원합니다.
+- **WebView2 외부 통신 차단 강화 및 안전 종료 가드** — `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`로 Chromium 백그라운드 통신·텔레메트리·SmartScreen·외부 DNS 해석을 차단하며(`keepeye.exe` 및 `NetworkService` 외부 연결 0), `frontend_ready` 핸드셰이크로 UI 미로드 시에도 창이 정상 종료되도록 보완했습니다.
+
+---
+
 ## 주요 기능
 
 - **100% 오프라인 및 외부 통신 제로** — 원격 측정(텔레메트리), 클라우드 호출, 자동 업데이트가 전혀 없습니다. 엄격한 Tauri CSP(`connect-src 'self' ipc: http://ipc.localhost`)가 적용되며 모든 데이터는 로컬 `%LOCALAPPDATA%\KeepEye\keepeye.db`(7일 롤링 SQLite WAL)에만 저장됩니다.
@@ -19,9 +28,9 @@
 - **단계별 권한 모드**
   - **기본 모드(일반 권한)**: 별도 권한 없이 즉시 작동하며, 로드된 모듈 폴더 조회, 실시간/기준선 I/O 카운터, 활성 TCP IPv4/IPv6 아웃바운드 연결, 오프라인 로컬 DNS 캐시 해석(CNAME 체인 포함), `HKCU` 시작 프로그램, Windows 개인정보 `ConsentStore`, 관련 서비스/드라이버 감사를 제공합니다.
   - **관리자 ETW 모드(원클릭 권한 상승)**: Windows TDH 속성 파싱 기반 실시간 ETW 모니터링(`Kernel-File`, `Kernel-Registry`, `Kernel-Network`, `Kernel-Process`, `DNS-Client`)과 Windows 방화벽 및 시스템 수준 가역 권한 제어를 활성화합니다.
-- **경계 이탈 이상 감지** — 7개의 저빈도 규칙(`installed_apps_scan`, `hardware_fingerprint`, `browser_data_access`, `credential_access`, `startup_registry_write`, `recon_child_process`, `telemetry_domain`)으로 의심스러운 경계 초과 접근을 탐지하고 관련 Windows 서비스와 커널 드라이버를 표시합니다.
+- **경계 이탈 이상 감지** — 10개의 저빈도·영역 이탈 규칙(`installed_apps_scan`, `hardware_fingerprint`, `browser_data_access`, `credential_access`, `startup_registry_write`, `recon_child_process`, `telemetry_domain`, `cross_app_data_access`, `user_personal_area_access`, `out_of_scope_drive_access`)과 앱별 허용 목록으로 의심 접근을 탐지합니다.
 - **안전하고 완전히 되돌릴 수 있는 권한 제어**
-  - 소프트웨어 스위트별 및 개별 IP별 Windows 방화벽 아웃바운드 차단(`KeepEye_*` 규칙)
+  - 소프트웨어 스위트별·개별 IP별 양방향(`in` + `out`) Windows 방화벽 차단(`KeepEye_*` 규칙, 기존 TCP 즉시 종료 및 NIC/프록시 경고 포함)
   - 시작 프로그램 레지스트리, 시작 폴더(자동 백업), 작업 스케줄러 비활성화 및 복원
   - Windows 개인정보 `ConsentStore` 토글 및 허용 목록 기반 `ms-settings:privacy-*` 바로가기
   - 프로세스 토큰 권한 감사 및 일시 중단 / 재개 / 종료(핵심 시스템 프로세스 보호)
@@ -32,7 +41,7 @@
 
 ## 단일 EXE 포터블 사용
 
-Windows 10/11에서는 단일 `keepeye.exe`(약 4.6 MB) 파일만 복사해 바로 실행할 수 있으며 Node.js, Rust, SQLite 등 추가 런타임 설치가 필요하지 않습니다.
+Windows 10/11에서는 단일 `keepeye.exe`(약 4.7 MB) 파일만 복사해 바로 실행할 수 있으며 Node.js, Rust, SQLite 등 추가 런타임 설치가 필요하지 않습니다.
 
 - **WebView2**: Windows에 내장된 Microsoft Edge WebView2 Runtime을 재사용합니다(Windows 11 및 대부분의 Windows 10 기본 포함).
 - **독립적인 데이터 저장**: 기록과 설정은 `%LOCALAPPDATA%\KeepEye\keepeye.db`에 별도 저장되므로 `keepeye.exe`를 이동해도 데이터가 유지됩니다.

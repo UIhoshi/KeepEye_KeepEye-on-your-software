@@ -64,6 +64,8 @@ export interface PathBucket {
   bytes: number;
   is_sensitive: boolean;
   sensitive_reason: string | null;
+  is_out_of_scope: boolean;
+  out_of_scope_reason: string | null;
 }
 
 export interface OperationBreakdown {
@@ -91,11 +93,14 @@ export interface OutboundIpEntry {
 export interface TimelineEvent {
   id: number;
   ts: number;
+  ts_ms: number;
   pid: number;
+  exe_path: string;
   op_type: string;
   target: string;
   detail: string;
   is_sensitive: boolean;
+  rule_code: string | null;
 }
 
 export interface StartupEntry {
@@ -113,8 +118,31 @@ export interface PrivacyCapability {
   global_allowed: boolean;
   last_used_start: number | null;
   last_used_stop: number | null;
+  last_used_start_ms: number | null;
+  last_used_stop_ms: number | null;
+  in_use: boolean;
   settings_uri: string;
   can_toggle: boolean;
+}
+
+export interface PermissionInvocation {
+  id: number;
+  app_key: string;
+  exe_path: string;
+  category: string;
+  permission_name: string;
+  target: string;
+  started_at_ms: number;
+  ended_at_ms: number | null;
+  duration_ms: number | null;
+  status: "active" | "completed" | "recorded" | string;
+  severity: "high" | "warn" | "info" | string;
+  detail: string;
+}
+
+export interface ScopePolicy {
+  auto_allowed_roots: string[];
+  user_allowed_roots: string[];
 }
 
 export interface PermissionSnapshot {
@@ -132,6 +160,7 @@ export interface PermissionSnapshot {
   active_pids: number[];
   components: string[];
   is_protected: boolean;
+  net_warnings: string[];
 }
 
 export interface AppDetail {
@@ -140,7 +169,9 @@ export interface AppDetail {
   op_breakdown: OperationBreakdown;
   outbound_ips: OutboundIpEntry[];
   recent_events: TimelineEvent[];
+  permission_invocations: PermissionInvocation[];
   anomalies: BoundaryAnomaly[];
+  scope_policy: ScopePolicy;
   permissions: PermissionSnapshot;
 }
 

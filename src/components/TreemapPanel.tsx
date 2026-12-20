@@ -89,6 +89,7 @@ interface TreemapPanelProps {
   onDrillDown?: () => void;
   expanded?: boolean;
   isEtwActive?: boolean;
+  onAddAllowedScope?: (dirPrefix: string) => void;
 }
 
 export function TreemapPanel({
@@ -96,6 +97,7 @@ export function TreemapPanel({
   onDrillDown,
   expanded = false,
   isEtwActive = true,
+  onAddAllowedScope,
 }: TreemapPanelProps) {
   const { t } = useI18n();
   const [tableMode, setTableMode] = useState(false);
@@ -155,7 +157,23 @@ export function TreemapPanel({
                   <td className="col-num">{formatCount(b.write_count)}</td>
                   <td className="col-num">{Math.round((b.total_count / totalAll) * 100)}%</td>
                   <td className="col-num">
-                    {b.is_sensitive ? (
+                    {b.is_out_of_scope ? (
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, justifyContent: "flex-end" }}>
+                        <span className="sensitive-tag" title={b.out_of_scope_reason ?? ""}>
+                          {t.outOfScopeTag}
+                        </span>
+                        {onAddAllowedScope && (
+                          <button
+                            type="button"
+                            className="panel-action-link"
+                            onClick={() => onAddAllowedScope(b.dir_path)}
+                            title={t.allowScopeBtn}
+                          >
+                            +
+                          </button>
+                        )}
+                      </div>
+                    ) : b.is_sensitive ? (
                       <span className="sensitive-tag">{b.sensitive_reason ?? "敏感"}</span>
                     ) : (
                       <span style={{ color: "var(--ink-muted)" }}>常规</span>
@@ -177,7 +195,7 @@ export function TreemapPanel({
           >
             {rects.map((item) => {
               const { bucket, x, y, w, h, pct, color } = item;
-              const isSens = bucket.is_sensitive;
+              const isSens = bucket.is_sensitive || bucket.is_out_of_scope;
               const fill = isSens ? "var(--blocked-tint)" : color;
               const stroke = isSens ? "var(--blocked)" : "transparent";
               const textColor = isSens ? "var(--blocked)" : "#FFFFFF";
@@ -256,7 +274,7 @@ export function TreemapPanel({
           </svg>
           <div className="treemap-tooltip mono tabular-nums" aria-live="polite">
             {hovered
-              ? `${hovered.dir_path} · ${formatCount(hovered.total_count)} (${formatBytes(hovered.bytes)})${hovered.is_sensitive ? ` · ⚠ ${hovered.sensitive_reason ?? ""}` : ""}`
+              ? `${hovered.dir_path} · ${formatCount(hovered.total_count)} (${formatBytes(hovered.bytes)})${hovered.is_out_of_scope ? ` · ⚠ ${hovered.out_of_scope_reason ?? t.outOfScopeTag}` : hovered.is_sensitive ? ` · ⚠ ${hovered.sensitive_reason ?? ""}` : ""}`
               : isEtwActive
                 ? t.treemapHintEtw
                 : t.treemapHintBasic}

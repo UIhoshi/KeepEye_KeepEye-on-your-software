@@ -21,6 +21,29 @@ export function formatTimeShort(ts: number): string {
   });
 }
 
+export function formatTimePrecise(tsMs: number): string {
+  if (!tsMs) return "—";
+  const d = new Date(tsMs);
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+export function formatDurationMs(ms: number | null | undefined): string {
+  if (ms == null) return "—";
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(2)} s`;
+  const min = Math.floor(ms / 60_000);
+  const sec = ((ms % 60_000) / 1000).toFixed(1);
+  return `${min}m ${sec}s`;
+}
+
+export function dirOfPath(fullPath: string): string {
+  const cleaned = fullPath.trim().replace(/\//g, "\\");
+  const idx = cleaned.lastIndexOf("\\");
+  if (idx > 2) return cleaned.slice(0, idx);
+  return cleaned;
+}
+
 export function splitExePath(fullPath: string): { head: string; tail: string } {
   if (!fullPath) return { head: "路径未知", tail: "" };
   const idx = fullPath.toLowerCase().lastIndexOf(".exe");

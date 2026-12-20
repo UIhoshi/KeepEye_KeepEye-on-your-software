@@ -71,6 +71,7 @@ function KeepEyeShell() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>("ask");
+  const [scopeInput, setScopeInput] = useState("");
   const [storedScheme, setStoredScheme] = useState<"light" | "dark" | null>(() =>
     typeof window !== "undefined" ? readStoredScheme() : null
   );
@@ -157,6 +158,7 @@ function KeepEyeShell() {
     })
       .then((fn) => {
         unlisten = fn;
+        void api.markFrontendReady();
       })
       .catch(() => {});
     return () => {
@@ -371,6 +373,28 @@ function KeepEyeShell() {
     }
   };
 
+  const handleAddAllowedScope = async (dirPrefix: string) => {
+    if (!detail || !dirPrefix.trim()) return;
+    try {
+      await api.addAppAllowedScope(detail.summary.app_key, dirPrefix.trim());
+      setScopeInput("");
+      await refreshDetail(detail.summary.app_key);
+      pushToast(`${t.scopeAddBtn}: ${dirPrefix.trim()}`);
+    } catch (err) {
+      pushToast(String(err), true);
+    }
+  };
+
+  const handleRemoveAllowedScope = async (dirPrefix: string) => {
+    if (!detail) return;
+    try {
+      await api.removeAppAllowedScope(detail.summary.app_key, dirPrefix);
+      await refreshDetail(detail.summary.app_key);
+    } catch (err) {
+      pushToast(String(err), true);
+    }
+  };
+
   const hasHighAnomaly = detail?.anomalies.some((a) => a.severity === "high") ?? false;
 
   return (
@@ -483,14 +507,85 @@ function KeepEyeShell() {
               )}
 
               {activeTab === "paths" && (
-                <TreemapPanel
-                  buckets={detail.path_buckets}
-                  isEtwActive={Boolean(status?.etw_active)}
-                  expanded
-                />
+                <>
+                  <TreemapPanel
+                    buckets={detail.path_buckets}
+                    isEtwActive={Boolean(status?.etw_active)}
+                    expanded
+                    onAddAllowedScope={(dir) => void handleAddAllowedScope(dir)}
+                  />
+                  <section className="panel" aria-label={t.scopePolicyTitle}>
+                    <div className="panel-header">
+                      <h2 className="panel-title">{t.scopePolicyTitle}</h2>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div>
+                        <div className="perm-sub" style={{ marginBottom: 6 }}>{t.scopeAutoLabel}</div>
+                        <div className="scope-chip-list">
+                          {(detail.scope_policy?.auto_allowed_roots ?? []).length === 0 ? (
+                            <span style={{ color: "var(--ink-muted)", fontSize: 13 }}>—</span>
+                          ) : (
+                            detail.scope_policy.auto_allowed_roots.map((root) => (
+                              <span key={root} className="scope-chip mono" title={root}>
+                                {root}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="perm-sub" style={{ marginBottom: 6 }}>{t.scopeUserLabel}</div>
+                        <div className="scope-chip-list" style={{ marginBottom: 8 }}>
+                          {(detail.scope_policy?.user_allowed_roots ?? []).length === 0 ? (
+                            <span style={{ color: "var(--ink-muted)", fontSize: 13 }}>—</span>
+                          ) : (
+                            detail.scope_policy.user_allowed_roots.map((root) => (
+                              <span key={root} className="scope-chip user mono" title={root}>
+                                {root}
+                                <button
+                                  type="button"
+                                  className="scope-chip-remove"
+                                  aria-label={`Remove ${root}`}
+                                  onClick={() => void handleRemoveAllowedScope(root)}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))
+                          )}
+                        </div>
+                        <form
+                          style={{ display: "flex", gap: 8, maxWidth: 520 }}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleAddAllowedScope(scopeInput);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            className="scope-input"
+                            style={{ flex: 1 }}
+                            value={scopeInput}
+                            onChange={(e) => setScopeInput(e.target.value)}
+                            placeholder={t.scopeAddPlaceholder}
+                            aria-label={t.scopeAddPlaceholder}
+                          />
+                          <button type="submit" className="tactile-btn">
+                            {t.scopeAddBtn}
+                          </button>
+                        </form>
+                      </div>
+                    </div>
+                  </section>
+                </>
               )}
 
-              {activeTab === "events" && <EventsView detail={detail} />}
+              {activeTab === "events" && (
+                <EventsView
+                  detail={detail}
+                  onAddAllowedScope={(dir) => void handleAddAllowedScope(dir)}
+                />
+              )}
 
               {activeTab === "network" && (
                 <OutboundIpPanel

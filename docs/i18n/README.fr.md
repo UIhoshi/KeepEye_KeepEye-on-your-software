@@ -12,6 +12,15 @@ Moniteur minimaliste, **100 % local** et sans aucun trafic sortant, pour observe
 
 ---
 
+## Nouveautés de la v0.2.0
+
+- **Historique des permissions à la milliseconde** — Enregistre `EventHeader.TimeStamp` (ETW) et 12 permissions Windows `ConsentStore` (applications UWP incluses) dans la table `permission_invocations`, avec filtrage/recherche et inspecteur de détail natif `<dialog>`.
+- **Blocage pare-feu bidirectionnel & coupure TCP immédiate** — Découvre tous les `.exe` associés (Lark/Feishu inclus), crée des règles `dir=out` et `dir=in` (`profile=any`/`interfacetype=any`/`protocol=any`), coupe immédiatement les connexions TCP établies via `SetTcpEntry` (`MIB_TCP_STATE_DELETE_TCB`) et signale les contournements pare-feu/NIC/proxy.
+- **Détection d'accès hors périmètre par application** — Déduit automatiquement les répertoires légitimes (`derive_auto_allowed_roots`), signale `cross_app_data_access`, `user_personal_area_access` et `out_of_scope_drive_access` et permet une liste blanche personnalisée (`app_allowed_scopes`).
+- **Durcissement WebView2 & fermeture sécurisée** — Injecte `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` pour bloquer le réseau d'arrière-plan, la télémétrie, SmartScreen et la résolution DNS externe (`keepeye.exe` et `NetworkService` : 0 connexion externe), plus un handshake `frontend_ready` évitant tout blocage à la fermeture.
+
+---
+
 ## Points forts
 
 - **100 % hors ligne et zéro trafic sortant** — Aucune télémétrie, aucun appel cloud, aucune mise à jour automatique. Protégé par une CSP Tauri stricte (`connect-src 'self' ipc: http://ipc.localhost`). Toutes les données restent localement dans `%LOCALAPPDATA%\KeepEye\keepeye.db` (base SQLite WAL glissante sur 7 jours).
@@ -32,7 +41,7 @@ Moniteur minimaliste, **100 % local** et sans aucun trafic sortant, pour observe
 
 ## Utilisation en exécutable autonome
 
-Sous Windows 10/11, il suffit de copier et d'exécuter `keepeye.exe` (~4,6 Mo) sans installer Node.js, Rust ni SQLite.
+Sous Windows 10/11, il suffit de copier et d'exécuter `keepeye.exe` (~4,7 Mo) sans installer Node.js, Rust ni SQLite.
 
 - **WebView2** : Réutilise Microsoft Edge WebView2 Runtime intégré à Windows (préinstallé sur Windows 11 et la plupart des Windows 10).
 - **Données indépendantes** : L'historique et les paramètres sont stockés dans `%LOCALAPPDATA%\KeepEye\keepeye.db` ; déplacer `keepeye.exe` ne fait perdre aucune donnée.

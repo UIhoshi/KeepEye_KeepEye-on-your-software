@@ -1,6 +1,6 @@
 [package]
 name = "keepeye"
-version = "0.1.0"
+version = "0.2.0"
 description = "KeepEye on your software — minimal local-only Windows software behavior monitor and reversible permission controller"
 authors = ["local"]
 edition = "2021"

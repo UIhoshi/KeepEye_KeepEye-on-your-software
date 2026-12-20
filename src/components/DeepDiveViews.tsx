@@ -1,53 +1,130 @@
-import { ExternalLink, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, ExternalLink, Eye, ShieldAlert, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { useI18n } from "../i18n";
-import { formatTimeShort, opTypeLabel } from "../lib/format";
-import type { AppDetail, StartupEntry } from "../types";
+import {
+  dirOfPath,
+  formatDurationMs,
+  formatTimePrecise,
+  opTypeLabel,
+} from "../lib/format";
+import type {
+  AppDetail,
+  PermissionInvocation,
+  StartupEntry,
+  TimelineEvent,
+} from "../types";
 import { SwitchControl } from "./Controls";
+
+type EventFilter = "all" | "sensitive" | "file" | "registry" | "network" | "process";
 
 interface EventsViewProps {
   detail: AppDetail;
+  onAddAllowedScope: (dirPrefix: string) => void;
 }
 
-export function EventsView({ detail }: EventsViewProps) {
+const OUT_OF_SCOPE_RULES = new Set([
+  "cross_app_data_access",
+  "user_personal_area_access",
+  "out_of_scope_drive_access",
+]);
+
+export function EventsView({ detail, onAddAllowedScope }: EventsViewProps) {
   const { t } = useI18n();
-  const [onlySensitive, setOnlySensitive] = useState(false);
-  const rows = onlySensitive
-    ? detail.recent_events.filter((e) => e.is_sensitive)
-    : detail.recent_events;
+  const [filter, setFilter] = useState<EventFilter>("all");
+  const [query, setQuery] = useState("");
+  const [selectedEvent, setSelectedEvent] = useState<TimelineEvent | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  const q = query.trim().toLowerCase();
+  const rows = detail.recent_events.filter((ev) => {
+    if (filter === "sensitive" && !ev.is_sensitive) return false;
+    if (filter === "file" && ev.op_type !== "file_read" && ev.op_type !== "file_write") return false;
+    if (filter === "registry" && ev.op_type !== "registry") return false;
+    if (filter === "network" && ev.op_type !== "network") return false;
+    if (filter === "process" && ev.op_type !== "process") return false;
+    if (q) {
+      return (
+        ev.target.toLowerCase().includes(q) ||
+        ev.detail.toLowerCase().includes(q) ||
+        (ev.rule_code?.toLowerCase().includes(q) ?? false) ||
+        (ev.exe_path?.toLowerCase().includes(q) ?? false)
+      );
+    }
+    return true;
+  });
+
+  const openDetail = (ev: TimelineEvent) => {
+    setSelectedEvent(ev);
+    dialogRef.current?.showModal();
+  };
+
+  const handleDialogClose = () => {
+    const dlg = dialogRef.current;
+    if (dlg) dlg.returnValue = "";
+  };
+
+  const filterChips: { key: EventFilter; label: string }[] = [
+    { key: "all", label: t.filterAll },
+    { key: "sensitive", label: t.onlySensitive },
+    { key: "file", label: t.filterFile },
+    { key: "registry", label: t.filterRegistry },
+    { key: "network", label: t.filterNetwork },
+    { key: "process", label: t.filterProcess },
+  ];
 
   return (
     <section className="panel" aria-label={t.tabEvents}>
-      <div className="panel-header">
+      <div className="panel-header" style={{ flexWrap: "wrap", gap: 10 }}>
         <h2 className="panel-title">{t.tabEvents}</h2>
-        <SwitchControl
-          checked={onlySensitive}
-          onChange={setOnlySensitive}
-          ariaLabel={t.onlySensitive}
-          label={t.onlySensitive}
-        />
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="filter-chips" role="group" aria-label={t.tabEvents}>
+            {filterChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                className={`filter-chip${filter === chip.key ? " active" : ""}`}
+                aria-pressed={filter === chip.key}
+                onClick={() => setFilter(chip.key)}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="search"
+            className="scope-input"
+            style={{ width: 180, height: 28 }}
+            placeholder={t.searchPlaceholder}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label={t.searchPlaceholder}
+          />
+        </div>
       </div>
 
       {rows.length === 0 ? (
         <div className="empty-state">
-          <span>{onlySensitive ? "—" : t.waitingApps}</span>
+          <span>{filter === "all" && !q ? t.waitingApps : "—"}</span>
         </div>
       ) : (
         <div tabIndex={0} role="region" aria-label={t.tabEvents} className="table-wrapper">
           <table className="ql-table">
             <thead>
               <tr>
-                <th style={{ width: "12%" }}>Time</th>
-                <th style={{ width: "13%" }}>Type</th>
-                <th style={{ width: "47%" }}>Target</th>
-                <th style={{ width: "10%" }}>PID</th>
-                <th style={{ width: "18%" }}>Detail</th>
+                <th style={{ width: "21%" }}>Time (ms)</th>
+                <th style={{ width: "11%" }}>Type</th>
+                <th style={{ width: "37%" }}>Target</th>
+                <th style={{ width: "8%" }}>PID</th>
+                <th style={{ width: "15%" }}>Detail</th>
+                <th className="col-action" style={{ width: "8%" }}>{t.viewDetail}</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((ev) => (
                 <tr key={ev.id}>
-                  <td className="tabular-nums mono">{formatTimeShort(ev.ts)}</td>
+                  <td className="tabular-nums mono" title={formatTimePrecise(ev.ts_ms || ev.ts * 1000)}>
+                    {formatTimePrecise(ev.ts_ms || ev.ts * 1000)}
+                  </td>
                   <td>
                     <span className={ev.is_sensitive ? "sensitive-tag" : ""}>
                       {opTypeLabel(ev.op_type)}
@@ -55,8 +132,21 @@ export function EventsView({ detail }: EventsViewProps) {
                   </td>
                   <td className="mono" title={ev.target}>{ev.target}</td>
                   <td className="tabular-nums">{ev.pid}</td>
-                  <td style={{ color: ev.is_sensitive ? "var(--blocked)" : "var(--ink-secondary)" }}>
+                  <td
+                    title={ev.detail}
+                    style={{ color: ev.is_sensitive ? "var(--blocked)" : "var(--ink-secondary)" }}
+                  >
                     {ev.detail}
+                  </td>
+                  <td className="col-action">
+                    <button
+                      type="button"
+                      className="panel-action-link"
+                      aria-label={`${t.viewDetail} ${ev.target}`}
+                      onClick={() => openDetail(ev)}
+                    >
+                      <Eye size={14} aria-hidden="true" />
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -64,6 +154,89 @@ export function EventsView({ detail }: EventsViewProps) {
           </table>
         </div>
       )}
+
+      <dialog
+        ref={dialogRef}
+        className="ql-dialog"
+        aria-labelledby="event-detail-title"
+        onClose={handleDialogClose}
+      >
+        <div className="dialog-header">
+          <h1 id="event-detail-title" className="dialog-title">{t.detailTitle}</h1>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t.close}
+            onClick={() => dialogRef.current?.close()}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+        {selectedEvent && (
+          <div className="dialog-body detail-kv-list">
+            <div className="detail-kv">
+              <span className="detail-k">Time</span>
+              <span className="detail-v mono tabular-nums">
+                {formatTimePrecise(selectedEvent.ts_ms || selectedEvent.ts * 1000)}
+              </span>
+            </div>
+            <div className="detail-kv">
+              <span className="detail-k">Type</span>
+              <span className="detail-v">{opTypeLabel(selectedEvent.op_type)}</span>
+            </div>
+            <div className="detail-kv">
+              <span className="detail-k">PID</span>
+              <span className="detail-v tabular-nums">{selectedEvent.pid}</span>
+            </div>
+            <div className="detail-kv">
+              <span className="detail-k">Component</span>
+              <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
+                {selectedEvent.exe_path || detail.summary.exe_path || "—"}
+              </span>
+            </div>
+            <div className="detail-kv">
+              <span className="detail-k">Target</span>
+              <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
+                {selectedEvent.target}
+              </span>
+            </div>
+            <div className="detail-kv">
+              <span className="detail-k">Detail</span>
+              <span
+                className="detail-v"
+                style={{ color: selectedEvent.is_sensitive ? "var(--blocked)" : "var(--ink-primary)" }}
+              >
+                {selectedEvent.detail}
+              </span>
+            </div>
+            {selectedEvent.rule_code && (
+              <div className="detail-kv">
+                <span className="detail-k">Rule</span>
+                <span className="detail-v sensitive-tag">
+                  {t.ruleLabels[selectedEvent.rule_code] ?? selectedEvent.rule_code}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+        <form method="dialog" className="dialog-footer">
+          {selectedEvent?.rule_code && OUT_OF_SCOPE_RULES.has(selectedEvent.rule_code) && (
+            <button
+              type="button"
+              className="tactile-btn"
+              onClick={() => {
+                onAddAllowedScope(dirOfPath(selectedEvent.target));
+                dialogRef.current?.close();
+              }}
+            >
+              {t.allowScopeBtn}
+            </button>
+          )}
+          <button type="submit" value="close" className="tactile-btn primary" autoFocus>
+            {t.close}
+          </button>
+        </form>
+      </dialog>
     </section>
   );
 }
@@ -87,9 +260,33 @@ export function PermissionsDeepView({
 }: PermissionsDeepViewProps) {
   const { t } = useI18n();
   const { summary, permissions } = detail;
+  const invocations = detail.permission_invocations ?? [];
+  const [selectedInv, setSelectedInv] = useState<PermissionInvocation | null>(null);
+  const invDialogRef = useRef<HTMLDialogElement>(null);
+
+  const openInvDetail = (inv: PermissionInvocation) => {
+    setSelectedInv(inv);
+    invDialogRef.current?.showModal();
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {(permissions.net_warnings?.length ?? 0) > 0 && (
+        <div className="anomaly-strip warn" role="region" aria-label={t.netWarningsTitle}>
+          <div className="anomaly-items" style={{ flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+              <AlertTriangle size={15} style={{ color: "var(--warning)" }} aria-hidden="true" />
+              {t.netWarningsTitle}
+            </div>
+            {permissions.net_warnings.map((w, i) => (
+              <div key={i} style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
+                · {w}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <section className="panel" aria-label={t.permNetwork}>
         <div className="panel-header">
           <h2 className="panel-title">{t.permNetwork} · {t.permToken}</h2>
@@ -223,9 +420,23 @@ export function PermissionsDeepView({
           {permissions.privacy_capabilities.map((cap) => (
             <div key={cap.capability} className="perm-row">
               <div>
-                <div className="perm-title">{cap.label}</div>
-                <div className="perm-sub">
-                  {cap.last_used_start ? formatTimeShort(cap.last_used_start) : "—"}
+                <div className="perm-title">
+                  {cap.label}{" "}
+                  {cap.in_use && (
+                    <span className="sensitive-tag" style={{ marginLeft: 6 }}>
+                      · {t.inUse}
+                    </span>
+                  )}
+                </div>
+                <div className="perm-sub mono tabular-nums">
+                  {cap.last_used_start_ms
+                    ? formatTimePrecise(cap.last_used_start_ms)
+                    : cap.last_used_start
+                      ? formatTimePrecise(cap.last_used_start * 1000)
+                      : "—"}
+                  {cap.last_used_stop_ms && cap.last_used_stop_ms >= (cap.last_used_start_ms ?? 0)
+                    ? ` → ${formatTimePrecise(cap.last_used_stop_ms)} (${formatDurationMs(cap.last_used_stop_ms - (cap.last_used_start_ms ?? cap.last_used_stop_ms))})`
+                    : ""}
                 </div>
               </div>
               <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
@@ -246,6 +457,145 @@ export function PermissionsDeepView({
             </div>
           ))}
         </div>
+      </section>
+
+      <section className="panel" aria-label={t.invocationsTitle}>
+        <div className="panel-header">
+          <h2 className="panel-title">{t.invocationsTitle}</h2>
+          <span style={{ fontSize: 13, color: "var(--ink-muted)" }} className="tabular-nums">
+            {invocations.length}
+          </span>
+        </div>
+
+        {invocations.length === 0 ? (
+          <div className="empty-state" style={{ minHeight: 96 }}>
+            <span>{t.invocationsEmpty}</span>
+          </div>
+        ) : (
+          <div tabIndex={0} role="region" aria-label={t.invocationsTitle} className="table-wrapper">
+            <table className="ql-table">
+              <thead>
+                <tr>
+                  <th style={{ width: "22%" }}>Time (ms)</th>
+                  <th style={{ width: "18%" }}>Permission</th>
+                  <th style={{ width: "28%" }}>Target / Component</th>
+                  <th style={{ width: "22%" }}>Duration / Status</th>
+                  <th className="col-action" style={{ width: "10%" }}>{t.viewDetail}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {invocations.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="mono tabular-nums">{formatTimePrecise(inv.started_at_ms)}</td>
+                    <td>
+                      <span className={inv.severity === "high" ? "sensitive-tag" : ""}>
+                        {t.ruleLabels[inv.permission_name] ?? inv.permission_name}
+                      </span>
+                    </td>
+                    <td className="mono" title={inv.target || inv.exe_path}>
+                      {inv.target || inv.exe_path || "—"}
+                    </td>
+                    <td className="tabular-nums">
+                      {inv.status === "active" ? (
+                        <span className="sensitive-tag">{t.inUse}</span>
+                      ) : inv.duration_ms != null && inv.duration_ms > 0 ? (
+                        `${formatDurationMs(inv.duration_ms)} · ${t.completed}`
+                      ) : (
+                        t.recorded
+                      )}
+                    </td>
+                    <td className="col-action">
+                      <button
+                        type="button"
+                        className="panel-action-link"
+                        aria-label={`${t.viewDetail} ${inv.permission_name}`}
+                        onClick={() => openInvDetail(inv)}
+                      >
+                        <Eye size={14} aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <dialog
+          ref={invDialogRef}
+          className="ql-dialog"
+          aria-labelledby="inv-detail-title"
+          onClose={() => {
+            if (invDialogRef.current) invDialogRef.current.returnValue = "";
+          }}
+        >
+          <div className="dialog-header">
+            <h1 id="inv-detail-title" className="dialog-title">{t.detailTitle}</h1>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={t.close}
+              onClick={() => invDialogRef.current?.close()}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+          {selectedInv && (
+            <div className="dialog-body detail-kv-list">
+              <div className="detail-kv">
+                <span className="detail-k">Permission</span>
+                <span className="detail-v">
+                  {t.ruleLabels[selectedInv.permission_name] ?? selectedInv.permission_name}
+                </span>
+              </div>
+              <div className="detail-kv">
+                <span className="detail-k">Category</span>
+                <span className="detail-v">{selectedInv.category}</span>
+              </div>
+              <div className="detail-kv">
+                <span className="detail-k">Started</span>
+                <span className="detail-v mono tabular-nums">
+                  {formatTimePrecise(selectedInv.started_at_ms)}
+                </span>
+              </div>
+              <div className="detail-kv">
+                <span className="detail-k">Ended</span>
+                <span className="detail-v mono tabular-nums">
+                  {selectedInv.ended_at_ms ? formatTimePrecise(selectedInv.ended_at_ms) : "—"}
+                </span>
+              </div>
+              <div className="detail-kv">
+                <span className="detail-k">Duration</span>
+                <span className="detail-v tabular-nums">
+                  {selectedInv.status === "active"
+                    ? t.inUse
+                    : formatDurationMs(selectedInv.duration_ms)}
+                </span>
+              </div>
+              <div className="detail-kv">
+                <span className="detail-k">Component</span>
+                <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
+                  {selectedInv.exe_path || "—"}
+                </span>
+              </div>
+              <div className="detail-kv">
+                <span className="detail-k">Target</span>
+                <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
+                  {selectedInv.target || "—"}
+                </span>
+              </div>
+              <div className="detail-kv">
+                <span className="detail-k">Detail</span>
+                <span className="detail-v">{selectedInv.detail}</span>
+              </div>
+            </div>
+          )}
+          <form method="dialog" className="dialog-footer">
+            <button type="submit" value="close" className="tactile-btn primary" autoFocus>
+              {t.close}
+            </button>
+          </form>
+        </dialog>
       </section>
     </div>
   );

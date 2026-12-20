@@ -1,9 +1,10 @@
 use crate::classifier::{
     bucket_directory, classify_ip_scope, classify_sensitive_path, pick_primary_exe,
+    validate_scope_dir,
 };
 use crate::models::{
     AppSummary, AuditRule, BoundaryAnomaly, OperationBreakdown, OutboundIpEntry, PathBucket,
-    TimelineEvent,
+    PermissionInvocation, TimelineEvent,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -12,16 +13,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const RETENTION_SECS: i64 = 7 * 24 * 3600;
-const MAX_RECENT_EVENTS_PER_APP: i64 = 300;
+const MAX_RECENT_EVENTS_PER_APP: i64 = 1000;
 const CURRENT_SCHEMA_VERSION: &str = "2";
 
 #[derive(Debug, Default)]
 pub struct TelemetryBatch {
     pub apps: Vec<(String, String, String, Vec<String>, bool, bool, String, i64)>, // key, name, exe, components, is_sys, elevated, integrity, last_seen
-    pub path_aggs: Vec<(String, String, u64, u64, u64, u64)>,
+    pub path_aggs: Vec<(String, String, u64, u64, u64, u64, Option<String>)>, // app_key, path, r, w, reg, bytes, out_of_scope_reason
     pub net_aggs: Vec<(String, String, u16, String, String, u64, u64)>,
-    pub events: Vec<(String, i64, u32, String, String, String, bool)>,
+    pub events: Vec<(String, i64, u32, String, String, String, String, bool, Option<String>)>, // app_key, ts_ms, pid, exe_path, op_type, target, detail, is_sensitive, rule_code
     pub anomalies: Vec<(String, String, String, String, u64)>,
+    pub perm_invocations: Vec<(String, String, String, String, String, i64, Option<i64>, Option<i64>, String, String, String)>, // app_key, exe_path, category, permission_name, target, started_at_ms, ended_at_ms, duration_ms, status, severity, detail
 }
 
 pub struct Store {
@@ -163,15 +165,47 @@ impl Store {
                  first_seen INTEGER NOT NULL,
                  last_seen INTEGER NOT NULL,
                  PRIMARY KEY (app_key, rule_code)
+             );
+
+             CREATE TABLE IF NOT EXISTS permission_invocations (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 app_key TEXT NOT NULL,
+                 exe_path TEXT NOT NULL DEFAULT '',
+                 category TEXT NOT NULL,
+                 permission_name TEXT NOT NULL,
+                 target TEXT NOT NULL DEFAULT '',
+                 started_at_ms INTEGER NOT NULL,
+                 ended_at_ms INTEGER,
+                 duration_ms INTEGER,
+                 status TEXT NOT NULL DEFAULT 'completed',
+                 severity TEXT NOT NULL DEFAULT 'info',
+                 detail TEXT NOT NULL DEFAULT ''
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_perm_inv_dedup
+                 ON permission_invocations(app_key, permission_name, started_at_ms, exe_path);
+             CREATE INDEX IF NOT EXISTS idx_perm_inv_app_ts
+                 ON permission_invocations(app_key, started_at_ms DESC);
+
+             CREATE TABLE IF NOT EXISTS app_allowed_scopes (
+                 app_key TEXT NOT NULL,
+                 dir_prefix TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 PRIMARY KEY (app_key, dir_prefix)
              );",
         )
         .map_err(|e| format!("初始化数据库结构失败: {}", e))?;
 
-        // Safe upgrade path for existing v1 databases
-        let _ = conn.execute(
+        // Safe non-destructive upgrade path for existing databases
+        for sql in [
             "ALTER TABLE apps ADD COLUMN components_json TEXT NOT NULL DEFAULT '[]'",
-            [],
-        );
+            "ALTER TABLE recent_events ADD COLUMN ts_ms INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE recent_events ADD COLUMN exe_path TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE recent_events ADD COLUMN rule_code TEXT",
+            "ALTER TABLE path_agg_hourly ADD COLUMN is_out_of_scope INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE path_agg_hourly ADD COLUMN out_of_scope_reason TEXT",
+        ] {
+            let _ = conn.execute(sql, []);
+        }
 
         let cur_ver: Option<String> = conn
             .query_row(
@@ -278,16 +312,18 @@ impl Store {
             let mut stmt = tx
                 .prepare_cached(
                     "INSERT INTO path_agg_hourly
-                        (app_key, hour_bucket, dir_path, short_label, read_count, write_count, registry_count, bytes, is_sensitive, sensitive_reason)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                        (app_key, hour_bucket, dir_path, short_label, read_count, write_count, registry_count, bytes, is_sensitive, sensitive_reason, is_out_of_scope, out_of_scope_reason)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(app_key, hour_bucket, dir_path) DO UPDATE SET
                          read_count = path_agg_hourly.read_count + excluded.read_count,
                          write_count = path_agg_hourly.write_count + excluded.write_count,
                          registry_count = path_agg_hourly.registry_count + excluded.registry_count,
-                         bytes = path_agg_hourly.bytes + excluded.bytes",
+                         bytes = path_agg_hourly.bytes + excluded.bytes,
+                         is_out_of_scope = MAX(path_agg_hourly.is_out_of_scope, excluded.is_out_of_scope),
+                         out_of_scope_reason = COALESCE(excluded.out_of_scope_reason, path_agg_hourly.out_of_scope_reason)",
                 )
                 .map_err(|e| e.to_string())?;
-            for (app_key, path, r, w, reg, bytes) in &batch.path_aggs {
+            for (app_key, path, r, w, reg, bytes, oos_reason) in &batch.path_aggs {
                 let (dir_path, short_label) = bucket_directory(path);
                 let sensitive = classify_sensitive_path(path);
                 stmt.execute(params![
@@ -300,7 +336,9 @@ impl Store {
                     *reg as i64,
                     *bytes as i64,
                     sensitive.is_some() as i32,
-                    sensitive
+                    sensitive,
+                    oos_reason.is_some() as i32,
+                    oos_reason
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -339,20 +377,24 @@ impl Store {
             let mut touched_apps = HashSet::new();
             let mut stmt = tx
                 .prepare_cached(
-                    "INSERT INTO recent_events (app_key, ts, pid, op_type, target, detail, is_sensitive)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO recent_events (app_key, ts, ts_ms, pid, exe_path, op_type, target, detail, is_sensitive, rule_code)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 )
                 .map_err(|e| e.to_string())?;
-            for (app_key, ts, pid, op, target, detail, sensitive) in &batch.events {
+            for (app_key, ts_ms, pid, exe_path, op, target, detail, sensitive, rule_code) in &batch.events {
                 touched_apps.insert(app_key.as_str());
+                let ts_sec = ts_ms / 1000;
                 stmt.execute(params![
                     app_key,
-                    ts,
+                    ts_sec,
+                    ts_ms,
                     *pid as i64,
+                    exe_path,
                     op,
                     target,
                     detail,
-                    *sensitive as i32
+                    *sensitive as i32,
+                    rule_code
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -360,10 +402,41 @@ impl Store {
                 tx.execute(
                     "DELETE FROM recent_events
                      WHERE app_key = ?1 AND id NOT IN (
-                         SELECT id FROM recent_events WHERE app_key = ?1 ORDER BY ts DESC, id DESC LIMIT ?2
+                         SELECT id FROM recent_events WHERE app_key = ?1 ORDER BY ts_ms DESC, id DESC LIMIT ?2
                      )",
                     params![app_key, MAX_RECENT_EVENTS_PER_APP],
                 )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
+        if !batch.perm_invocations.is_empty() {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO permission_invocations
+                        (app_key, exe_path, category, permission_name, target, started_at_ms, ended_at_ms, duration_ms, status, severity, detail)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT(app_key, permission_name, started_at_ms, exe_path) DO UPDATE SET
+                         ended_at_ms = COALESCE(excluded.ended_at_ms, permission_invocations.ended_at_ms),
+                         duration_ms = COALESCE(excluded.duration_ms, permission_invocations.duration_ms),
+                         status = excluded.status,
+                         detail = CASE WHEN excluded.detail != '' THEN excluded.detail ELSE permission_invocations.detail END",
+                )
+                .map_err(|e| e.to_string())?;
+            for (app_key, exe_path, category, perm_name, target, started_ms, ended_ms, dur_ms, status, severity, detail) in &batch.perm_invocations {
+                stmt.execute(params![
+                    app_key,
+                    exe_path,
+                    category,
+                    perm_name,
+                    target,
+                    started_ms,
+                    ended_ms,
+                    dur_ms,
+                    status,
+                    severity,
+                    detail
+                ])
                 .map_err(|e| e.to_string())?;
             }
         }
@@ -391,6 +464,7 @@ impl Store {
 
     pub fn prune_older_than_7d(&self) -> Result<(), String> {
         let cutoff = Utc::now().timestamp() - RETENTION_SECS;
+        let cutoff_ms = cutoff * 1000;
         let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
         conn.execute("DELETE FROM path_agg_hourly WHERE hour_bucket < ?1", params![cutoff])
             .map_err(|e| e.to_string())?;
@@ -399,6 +473,8 @@ impl Store {
         conn.execute("DELETE FROM recent_events WHERE ts < ?1", params![cutoff])
             .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM boundary_anomalies WHERE last_seen < ?1", params![cutoff])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM permission_invocations WHERE started_at_ms < ?1", params![cutoff_ms])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -409,10 +485,119 @@ impl Store {
             "DELETE FROM path_agg_hourly;
              DELETE FROM net_agg_hourly;
              DELETE FROM recent_events;
-             DELETE FROM boundary_anomalies;",
+             DELETE FROM boundary_anomalies;
+             DELETE FROM permission_invocations;",
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn get_permission_invocations(
+        &self,
+        app_key: &str,
+        hours: i64,
+        limit: i64,
+    ) -> Result<Vec<PermissionInvocation>, String> {
+        let cutoff_ms = (Utc::now().timestamp() - hours.max(1) * 3600) * 1000;
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, app_key, exe_path, category, permission_name, target, started_at_ms, ended_at_ms, duration_ms, status, severity, detail
+                 FROM permission_invocations
+                 WHERE app_key = ?1 AND started_at_ms >= ?2
+                 ORDER BY started_at_ms DESC, id DESC
+                 LIMIT ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![app_key, cutoff_ms, limit.clamp(1, 500)], |r| {
+                Ok(PermissionInvocation {
+                    id: r.get(0)?,
+                    app_key: r.get(1)?,
+                    exe_path: r.get(2)?,
+                    category: r.get(3)?,
+                    permission_name: r.get(4)?,
+                    target: r.get(5)?,
+                    started_at_ms: r.get(6)?,
+                    ended_at_ms: r.get(7)?,
+                    duration_ms: r.get(8)?,
+                    status: r.get(9)?,
+                    severity: r.get(10)?,
+                    detail: r.get(11)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_app_allowed_scopes(&self, app_key: &str) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT dir_prefix FROM app_allowed_scopes WHERE app_key = ?1 ORDER BY dir_prefix ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![app_key], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn list_all_allowed_scopes(&self) -> HashMap<String, Vec<String>> {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        if let Ok(conn) = self.conn.lock() {
+            if let Ok(mut stmt) = conn.prepare("SELECT app_key, dir_prefix FROM app_allowed_scopes") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                    for (k, v) in rows.flatten() {
+                        map.entry(k).or_default().push(v);
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    pub fn add_app_allowed_scope(&self, app_key: &str, dir_prefix: &str) -> Result<Vec<String>, String> {
+        let valid = validate_scope_dir(dir_prefix)?;
+        let now = Utc::now().timestamp();
+        {
+            let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+            conn.execute(
+                "INSERT INTO app_allowed_scopes (app_key, dir_prefix, created_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(app_key, dir_prefix) DO NOTHING",
+                params![app_key, valid, now],
+            )
+            .map_err(|e| e.to_string())?;
+            // Clear existing out-of-scope flags for matching dir prefix (with proper SQLite LIKE escaping)
+            let escaped = valid
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let like_pat = format!("{}%", escaped);
+            let _ = conn.execute(
+                "UPDATE path_agg_hourly SET is_out_of_scope = 0, out_of_scope_reason = NULL
+                 WHERE app_key = ?1 AND lower(dir_path) LIKE lower(?2) ESCAPE '\\'",
+                params![app_key, like_pat],
+            );
+            let _ = conn.execute(
+                "DELETE FROM boundary_anomalies
+                 WHERE app_key = ?1 AND rule_code IN ('cross_app_data_access', 'user_personal_area_access', 'out_of_scope_drive_access')
+                   AND lower(sample_target) LIKE lower(?2) ESCAPE '\\'",
+                params![app_key, like_pat],
+            );
+        }
+        self.get_app_allowed_scopes(app_key)
+    }
+
+    pub fn remove_app_allowed_scope(&self, app_key: &str, dir_prefix: &str) -> Result<Vec<String>, String> {
+        {
+            let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+            conn.execute(
+                "DELETE FROM app_allowed_scopes WHERE app_key = ?1 AND dir_prefix = ?2",
+                params![app_key, dir_prefix],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        self.get_app_allowed_scopes(app_key)
     }
 
     pub fn get_meta(&self, key: &str) -> Option<String> {
@@ -640,7 +825,8 @@ impl Store {
             .prepare(
                 "SELECT dir_path, short_label,
                         SUM(read_count), SUM(write_count), SUM(registry_count),
-                        SUM(bytes), MAX(is_sensitive), MAX(sensitive_reason)
+                        SUM(bytes), MAX(is_sensitive), MAX(sensitive_reason),
+                        MAX(is_out_of_scope), MAX(out_of_scope_reason)
                  FROM path_agg_hourly
                  WHERE app_key = ?1 AND hour_bucket >= ?2
                  GROUP BY dir_path
@@ -665,6 +851,8 @@ impl Store {
                     bytes: r.get::<_, i64>(5)? as u64,
                     is_sensitive: r.get::<_, i32>(6)? != 0,
                     sensitive_reason: r.get(7)?,
+                    is_out_of_scope: r.get::<_, i32>(8)? != 0,
+                    out_of_scope_reason: r.get(9)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -765,23 +953,28 @@ impl Store {
         let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, ts, pid, op_type, target, detail, is_sensitive
+                "SELECT id, ts, ts_ms, pid, exe_path, op_type, target, detail, is_sensitive, rule_code
                  FROM recent_events
                  WHERE app_key = ?1 AND ts >= ?2
-                 ORDER BY ts DESC, id DESC
+                 ORDER BY CASE WHEN ts_ms > 0 THEN ts_ms ELSE ts * 1000 END DESC, id DESC
                  LIMIT ?3",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![app_key, cutoff, limit], |r| {
+                let ts: i64 = r.get(1)?;
+                let raw_ms: i64 = r.get(2)?;
                 Ok(TimelineEvent {
                     id: r.get(0)?,
-                    ts: r.get(1)?,
-                    pid: r.get::<_, i64>(2)? as u32,
-                    op_type: r.get(3)?,
-                    target: r.get(4)?,
-                    detail: r.get(5)?,
-                    is_sensitive: r.get::<_, i32>(6)? != 0,
+                    ts,
+                    ts_ms: if raw_ms > 0 { raw_ms } else { ts * 1000 },
+                    pid: r.get::<_, i64>(3)? as u32,
+                    exe_path: r.get(4)?,
+                    op_type: r.get(5)?,
+                    target: r.get(6)?,
+                    detail: r.get(7)?,
+                    is_sensitive: r.get::<_, i32>(8)? != 0,
+                    rule_code: r.get(9)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -947,6 +1140,7 @@ mod tests {
         let path = temp_path("merge");
         let store = Store::open_at(&path).expect("open temp store");
         let now = Utc::now().timestamp();
+        let now_ms = Utc::now().timestamp_millis();
         let batch = TelemetryBatch {
             apps: vec![(
                 "wechat_key".into(),
@@ -968,6 +1162,7 @@ mod tests {
                 2,
                 0,
                 4096,
+                Some("跨区访问".into()),
             )],
             net_aggs: vec![(
                 "wechat_key".into(),
@@ -980,12 +1175,14 @@ mod tests {
             )],
             events: vec![(
                 "wechat_key".into(),
-                now,
+                now_ms,
                 4812,
+                r"C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
                 "file_read".into(),
                 r"C:\Users\Alice\.ssh\config".into(),
                 "读取".into(),
                 true,
+                Some("credential_access".into()),
             )],
             anomalies: vec![(
                 "wechat_key".into(),
@@ -994,9 +1191,51 @@ mod tests {
                 r"C:\Users\Alice\.ssh\config".into(),
                 2,
             )],
+            perm_invocations: vec![(
+                "wechat_key".into(),
+                r"C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
+                "privacy".into(),
+                "webcam".into(),
+                "摄像头".into(),
+                now_ms - 5000,
+                None,
+                None,
+                "active".into(),
+                "warn".into(),
+                "正在调用摄像头".into(),
+            )],
         };
         store.flush_batch(&batch).unwrap();
         store.set_app_pinned("wechat_key", true).unwrap();
+
+        // Update same invocation when session ends -> should dedup, not duplicate
+        let close_batch = TelemetryBatch {
+            perm_invocations: vec![(
+                "wechat_key".into(),
+                r"C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
+                "privacy".into(),
+                "webcam".into(),
+                "摄像头".into(),
+                now_ms - 5000,
+                Some(now_ms),
+                Some(5000),
+                "completed".into(),
+                "warn".into(),
+                "调用结束".into(),
+            )],
+            ..Default::default()
+        };
+        store.flush_batch(&close_batch).unwrap();
+        let invs = store.get_permission_invocations("wechat_key", 24, 50).unwrap();
+        assert_eq!(invs.len(), 1);
+        assert_eq!(invs[0].status, "completed");
+        assert_eq!(invs[0].duration_ms, Some(5000));
+
+        // Scope allowlist add/remove
+        let scopes = store.add_app_allowed_scope("wechat_key", r"C:\Users\Alice\.ssh").unwrap();
+        assert_eq!(scopes, vec![r"C:\Users\Alice\.ssh".to_string()]);
+        let scopes2 = store.remove_app_allowed_scope("wechat_key", r"C:\Users\Alice\.ssh").unwrap();
+        assert!(scopes2.is_empty());
 
         let row = store.get_app_row("wechat_key").unwrap().unwrap();
         assert_eq!(row.1, r"C:\Program Files\Tencent\WeChat\WeChat.exe");

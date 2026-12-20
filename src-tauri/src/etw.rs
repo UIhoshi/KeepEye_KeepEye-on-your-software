@@ -1,4 +1,5 @@
 use crate::models::RawTelemetryEvent;
+use chrono::Utc;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -246,6 +247,15 @@ unsafe fn tdh_get_string(record: *const EVENT_RECORD, prop_name: &str) -> Option
     }
 }
 
+pub fn filetime_i64_to_unix_ms(ft: i64) -> i64 {
+    const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
+    if ft > EPOCH_DIFF_100NS {
+        (ft - EPOCH_DIFF_100NS) / 10_000
+    } else {
+        Utc::now().timestamp_millis()
+    }
+}
+
 #[cfg(windows)]
 unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
     if record.is_null() {
@@ -266,18 +276,19 @@ unsafe extern "system" fn event_record_callback(record: *mut EVENT_RECORD) {
     if data_ptr.is_null() || data_len == 0 {
         return;
     }
+    let ts_ms = filetime_i64_to_unix_ms(rec.EventHeader.TimeStamp);
     let data = std::slice::from_raw_parts(data_ptr, data_len);
     let provider = rec.EventHeader.ProviderId;
     let event_id = rec.EventHeader.EventDescriptor.Id;
 
     let maybe_ev = if provider == PROVIDER_KERNEL_FILE {
-        parse_file_event(record, pid, event_id, data)
+        parse_file_event(record, ts_ms, pid, event_id, data)
     } else if provider == PROVIDER_KERNEL_REGISTRY {
-        parse_registry_event(record, pid, event_id)
+        parse_registry_event(record, ts_ms, pid, event_id)
     } else if provider == PROVIDER_KERNEL_NETWORK {
-        parse_network_event(pid, event_id, data)
+        parse_network_event(ts_ms, pid, event_id, data)
     } else if provider == PROVIDER_KERNEL_PROCESS {
-        parse_process_event(record, event_id, data)
+        parse_process_event(record, ts_ms, event_id, data)
     } else if provider == PROVIDER_DNS_CLIENT {
         parse_dns_event(record, event_id)
     } else {
@@ -322,6 +333,7 @@ fn extract_utf16_path(data: &[u8], offset: usize) -> Option<String> {
 #[cfg(windows)]
 unsafe fn parse_file_event(
     record: *const EVENT_RECORD,
+    ts_ms: i64,
     pid: u32,
     event_id: u16,
     data: &[u8],
@@ -374,6 +386,7 @@ unsafe fn parse_file_event(
                 return None;
             }
             return Some(RawTelemetryEvent::FileOp {
+                ts_ms,
                 pid,
                 is_write: matches!(event_id, 26 | 30),
                 path,
@@ -390,6 +403,7 @@ unsafe fn parse_file_event(
         if let Some(path) = resolved {
             let bytes = tdh_get_u32(record, "IoSize").unwrap_or(0) as u64;
             return Some(RawTelemetryEvent::FileOp {
+                ts_ms,
                 pid,
                 is_write: event_id == 16,
                 path,
@@ -403,6 +417,7 @@ unsafe fn parse_file_event(
 #[cfg(windows)]
 unsafe fn parse_registry_event(
     record: *const EVENT_RECORD,
+    ts_ms: i64,
     pid: u32,
     event_id: u16,
 ) -> Option<RawTelemetryEvent> {
@@ -458,6 +473,7 @@ unsafe fn parse_registry_event(
         return None;
     }
     Some(RawTelemetryEvent::RegistryOp {
+        ts_ms,
         pid,
         key_path: full_path,
         is_write: matches!(event_id, 1 | 5 | 6),
@@ -465,7 +481,7 @@ unsafe fn parse_registry_event(
 }
 
 #[cfg(windows)]
-fn parse_network_event(pid: u32, event_id: u16, data: &[u8]) -> Option<RawTelemetryEvent> {
+fn parse_network_event(ts_ms: i64, pid: u32, event_id: u16, data: &[u8]) -> Option<RawTelemetryEvent> {
     match event_id {
         10 | 11 | 12 | 42 | 43 => {
             if data.len() < 20 {
@@ -478,6 +494,7 @@ fn parse_network_event(pid: u32, event_id: u16, data: &[u8]) -> Option<RawTeleme
                 return None;
             }
             Some(RawTelemetryEvent::NetworkOp {
+                ts_ms,
                 pid,
                 remote_ip: daddr.to_string(),
                 remote_port: dport,
@@ -498,6 +515,7 @@ fn parse_network_event(pid: u32, event_id: u16, data: &[u8]) -> Option<RawTeleme
                 return None;
             }
             Some(RawTelemetryEvent::NetworkOp {
+                ts_ms,
                 pid,
                 remote_ip: daddr.to_string(),
                 remote_port: dport,
@@ -512,6 +530,7 @@ fn parse_network_event(pid: u32, event_id: u16, data: &[u8]) -> Option<RawTeleme
 #[cfg(windows)]
 unsafe fn parse_process_event(
     record: *const EVENT_RECORD,
+    ts_ms: i64,
     event_id: u16,
     data: &[u8],
 ) -> Option<RawTelemetryEvent> {
@@ -531,6 +550,7 @@ unsafe fn parse_process_event(
         return None;
     }
     Some(RawTelemetryEvent::ProcessStart {
+        ts_ms,
         pid: child_pid,
         parent_pid,
         image_name: image,

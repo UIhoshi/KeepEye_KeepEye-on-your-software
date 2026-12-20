@@ -45,6 +45,8 @@ pub struct PathBucket {
     pub bytes: u64,
     pub is_sensitive: bool,
     pub sensitive_reason: Option<String>,
+    pub is_out_of_scope: bool,
+    pub out_of_scope_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -75,11 +77,14 @@ pub struct OutboundIpEntry {
 pub struct TimelineEvent {
     pub id: i64,
     pub ts: i64,
+    pub ts_ms: i64,
     pub pid: u32,
+    pub exe_path: String,
     pub op_type: String,
     pub target: String,
     pub detail: String,
     pub is_sensitive: bool,
+    pub rule_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,8 +104,33 @@ pub struct PrivacyCapability {
     pub global_allowed: bool,
     pub last_used_start: Option<i64>,
     pub last_used_stop: Option<i64>,
+    pub last_used_start_ms: Option<i64>,
+    pub last_used_stop_ms: Option<i64>,
+    pub in_use: bool,
     pub settings_uri: String,
     pub can_toggle: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermissionInvocation {
+    pub id: i64,
+    pub app_key: String,
+    pub exe_path: String,
+    pub category: String,
+    pub permission_name: String,
+    pub target: String,
+    pub started_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub status: String,
+    pub severity: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ScopePolicy {
+    pub auto_allowed_roots: Vec<String>,
+    pub user_allowed_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,6 +173,7 @@ pub struct PermissionSnapshot {
     pub active_pids: Vec<u32>,
     pub components: Vec<String>,
     pub is_protected: bool,
+    pub net_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,7 +183,9 @@ pub struct AppDetail {
     pub op_breakdown: OperationBreakdown,
     pub outbound_ips: Vec<OutboundIpEntry>,
     pub recent_events: Vec<TimelineEvent>,
+    pub permission_invocations: Vec<PermissionInvocation>,
     pub anomalies: Vec<BoundaryAnomaly>,
+    pub scope_policy: ScopePolicy,
     pub permissions: PermissionSnapshot,
 }
 
@@ -173,17 +206,20 @@ pub struct AuditRule {
 #[derive(Debug, Clone)]
 pub enum RawTelemetryEvent {
     FileOp {
+        ts_ms: i64,
         pid: u32,
         is_write: bool,
         path: String,
         bytes: u64,
     },
     RegistryOp {
+        ts_ms: i64,
         pid: u32,
         key_path: String,
         is_write: bool,
     },
     NetworkOp {
+        ts_ms: i64,
         pid: u32,
         remote_ip: String,
         remote_port: u16,
@@ -191,6 +227,7 @@ pub enum RawTelemetryEvent {
         bytes: u64,
     },
     ProcessStart {
+        ts_ms: i64,
         pid: u32,
         parent_pid: u32,
         image_name: String,

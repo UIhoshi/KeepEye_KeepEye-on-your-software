@@ -12,6 +12,15 @@
 
 ---
 
+## v0.2.0 更新内容
+
+- **毫秒级权限调用记录与逐次查看** — 解析 ETW 内核 `EventHeader.TimeStamp` 与 12 项 Windows `ConsentStore` 隐私权限（含打包 UWP 应用）的毫秒级 `FILETIME`，通过 `permission_invocations` 持久化去重记录每次调用的起止时间与时长，并提供支持筛选/搜索的操作记录表与原生 `<dialog>` 单次调用详情弹窗。
+- **双向全套件防火墙阻断与长连接秒断** — 自动扩展安装目录、实时 PID 及关联服务的全部组件 `.exe`（增强 Lark/Feishu 套件识别），同时写入 `dir=out` 与 `dir=in` 规则（`profile=any`、`interfacetype=any`、`protocol=any`），通过 `SetTcpEntry`（`MIB_TCP_STATE_DELETE_TCB`）立即断开已建立的 TCP 长连接，轮询补齐新拉起的子组件规则，并提供防火墙/排除网卡/系统代理诊断提醒。
+- **软件越区访问检测与自定义合法区域** — 自动推导每个软件的合理归属目录（`derive_auto_allowed_roots`），新增 `cross_app_data_access`、`user_personal_area_access`、`out_of_scope_drive_access` 三类越区规则，并支持自定义每软件允许目录白名单（`app_allowed_scopes`）及一键信任。
+- **WebView2 零外联加固与安全关闭保护** — 启动前注入 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 禁用 Chromium 后台联网、遥测、SmartScreen 与外部 DNS 解析（实测 `keepeye.exe` 与 Chromium `NetworkService` 均为 0 外联；见下方安全说明），同时新增 `frontend_ready` 就绪握手防止未挂载前端时窗口无法关闭。
+
+---
+
 ## 核心特性
 
 - **100% 离线与零外联** — 无遥测、无云端请求、无自动更新。通过严格的 Tauri CSP（`connect-src 'self' ipc: http://ipc.localhost`）强制限制联网；所有数据仅保存在本地 `%LOCALAPPDATA%\KeepEye\keepeye.db`（7 天滚动 SQLite WAL 数据库）。
@@ -19,9 +28,9 @@
 - **渐进式权限模式**
   - **基础只读模式（普通权限）**：开箱即用，支持读取模块加载目录、实时与基线 I/O 统计、活动 TCP IPv4/IPv6 外联连接、本地离线 DNS 缓存解析（含 CNAME 链）、`HKCU` 启动项、Windows 隐私 `ConsentStore` 及关联服务/驱动审计。
   - **完整监控模式（管理员 ETW，一键提权）**：基于 Windows TDH 属性解析解锁实时 ETW 监控（`Kernel-File`、`Kernel-Registry`、`Kernel-Network`、`Kernel-Process`、`DNS-Client`），以及 Windows 防火墙与系统级可逆权限控制。
-- **越界行为哨兵** — 内置 7 条低频越界异常规则（`installed_apps_scan`、`hardware_fingerprint`、`browser_data_access`、`credential_access`、`startup_registry_write`、`recon_child_process`、`telemetry_domain`），并展示软件关联的 Windows 服务与内核驱动。
+- **越界行为哨兵** — 内置 10 条低频与越区异常规则（含 `installed_apps_scan`、`hardware_fingerprint`、`browser_data_access`、`credential_access`、`startup_registry_write`、`recon_child_process`、`telemetry_domain`、`cross_app_data_access`、`user_personal_area_access`、`out_of_scope_drive_access`），支持每软件自定义归属白名单，并展示关联的 Windows 服务与内核驱动。
 - **安全且完全可逆的权限控制**
-  - 按软件套件或单个 IP 创建/撤销 Windows 防火墙出站拦截规则（`KeepEye_*`）
+  - 按软件套件或单个 IP 创建/撤销双向（`in` + `out`）Windows 防火墙拦截规则（`KeepEye_*`），支持立即断开已建立的 TCP 长连接并提示网卡/代理绕过风险
   - 启动项注册表、启动文件夹（自动备份）及计划任务的禁用与还原
   - Windows 隐私权限 `ConsentStore` 开关及白名单 `ms-settings:privacy-*` 快捷入口
   - 进程令牌权限审计及挂起 / 恢复 / 结束进程（内置关键系统进程保护）
@@ -32,7 +41,7 @@
 
 ## 单文件免安装使用
 
-在 Windows 10/11 上，只需拷贝单个 `keepeye.exe`（约 4.6 MB）即可直接双击运行，无需安装 Node.js、Rust 或 SQLite 等额外运行库。
+在 Windows 10/11 上，只需拷贝单个 `keepeye.exe`（约 4.7 MB）即可直接双击运行，无需安装 Node.js、Rust 或 SQLite 等额外运行库。
 
 - **WebView2**：界面复用系统自带的 Microsoft Edge WebView2 Runtime（Windows 11 及主流 Windows 10 已预装）。
 - **数据独立存储**：记录与配置保存在 `%LOCALAPPDATA%\KeepEye\keepeye.db`，移动 `keepeye.exe` 位置不会丢失历史数据。
@@ -44,7 +53,7 @@
 
 - **不安装任何内核 Minifilter 驱动**（无蓝屏风险）
 - **不做破坏性 NTFS 目录 ACL 修改**
-- **KeepEye 自身零外联请求**
+- **KeepEye 自身零外联请求**（Chromium `NetworkService` 亦已通过 `--host-resolver-rules` 与遥测禁用参数锁定；系统共享的 `msedgewebview2.exe` `BrowserMain` 主进程可能仍有微软硬编码的 OneDS/ECS 运行时连接，为避免误伤 Lark/Teams/小组件等共用应用，KeepEye 刻意不对 `msedgewebview2.exe` 添加全局防火墙封锁）
 - **保护关键 Windows 系统进程**（禁止挂起或结束）
 - **平滑向下兼容**：首次启动会自动迁移旧版 `%LOCALAPPDATA%\QuietLens\quietlens.db` 数据库，并支持同时还原旧版 `QuietLens_*` 与新版 `KeepEye_*` 防火墙规则。
 

@@ -1154,3 +1154,108 @@ dialog.ql-dialog::backdrop {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Filter chips, Scope allowlist chips, and Invocation detail KV rows */
+.filter-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.filter-chip {
+  border: 1px solid var(--hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  border-radius: var(--radius-pill);
+  padding: 2px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.filter-chip:hover {
+  background: var(--bg-surface-hover);
+  color: var(--ink-primary);
+}
+.filter-chip.active {
+  background: var(--accent-tint);
+  color: var(--accent);
+  border-color: light-dark(rgba(29, 91, 255, 0.3), rgba(76, 130, 255, 0.45));
+}
+
+.scope-input {
+  height: 32px;
+  padding: 0 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-input);
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+.scope-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.scope-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-input);
+  background: var(--bg-track);
+  border: 1px solid var(--hairline);
+  font-size: 13px;
+  color: var(--ink-secondary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scope-chip.user {
+  background: var(--normal-tint);
+  border-color: light-dark(rgba(20, 128, 90, 0.28), rgba(52, 211, 153, 0.35));
+  color: var(--normal);
+}
+.scope-chip-remove {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.scope-chip-remove:hover {
+  opacity: 0.7;
+}
+
+.detail-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.detail-kv {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 13px;
+}
+.detail-kv:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.detail-k {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+.detail-v {
+  color: var(--ink-primary);
+}

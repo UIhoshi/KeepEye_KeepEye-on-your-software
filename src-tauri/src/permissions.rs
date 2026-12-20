@@ -1,11 +1,14 @@
 use crate::classifier::{
-    deterministic_rule_name, extract_exe_from_command, is_critical_protected_process,
-    validate_exe_path, validate_ip_addr, validate_task_name,
+    deterministic_rule_name, extract_exe_from_command, install_root_for,
+    is_critical_protected_process, normalize_nt_device_path, validate_exe_path, validate_ip_addr,
+    validate_task_name,
 };
 use crate::models::{AuditRule, PrivacyCapability, ServiceEntry, StartupEntry};
 use crate::storage::Store;
+use crate::win_telemetry;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -22,7 +25,25 @@ const PRIVACY_CAPABILITIES: &[(&str, &str, &str)] = &[
     ("broadFileSystemAccess", "广泛文件系统访问", "ms-settings:privacy-broadfilesystemaccess"),
     ("documentsLibrary", "文档库", "ms-settings:privacy-documents"),
     ("picturesLibrary", "图片库", "ms-settings:privacy-pictures"),
+    ("videosLibrary", "视频库", "ms-settings:privacy-videos"),
+    ("contacts", "通讯录", "ms-settings:privacy-contacts"),
+    ("appointments", "日历日程", "ms-settings:privacy-calendar"),
+    ("graphicsCaptureProgrammatic", "屏幕捕获", "ms-settings:privacy-graphicscaptureprogrammatic"),
+    ("bluetoothSync", "蓝牙设备", "ms-settings:privacy-radios"),
+    ("radios", "无线电控制", "ms-settings:privacy-radios"),
 ];
+
+#[derive(Debug, Clone)]
+pub struct ConsentStoreUsage {
+    pub capability: String,
+    pub label: String,
+    pub exe_path: String,
+    pub display_name: String,
+    pub is_packaged: bool,
+    pub started_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
+    pub in_use: bool,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct RegistryBackup {
@@ -45,11 +66,199 @@ fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
+pub fn canonicalize_exe_for_firewall(exe_path: &str) -> Option<String> {
+    let trimmed = exe_path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(trimmed)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| trimmed.to_string());
+    let empty_map = HashMap::new();
+    let cleaned = normalize_nt_device_path(&resolved, &empty_map);
+    validate_exe_path(&cleaned).ok()
+}
+
+fn collect_exes_recursive(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    if depth > max_depth || out.len() >= 32 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        if out.len() >= 32 {
+            break;
+        }
+        let path = ent.path();
+        if path.is_dir() {
+            let name_low = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(name_low.as_str(), "locales" | "resources" | "cache" | "logs" | "crashpad" | "temp") {
+                continue;
+            }
+            collect_exes_recursive(&path, depth + 1, max_depth, out, seen);
+        } else if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")).unwrap_or(false) {
+            let s = path.to_string_lossy().to_string();
+            let s_low = s.to_ascii_lowercase();
+            if s_low.contains("unins") || s_low.contains("uninstall") {
+                continue;
+            }
+            if let Some(valid) = canonicalize_exe_for_firewall(&s) {
+                if seen.insert(valid.to_ascii_lowercase()) {
+                    out.push(valid);
+                }
+            }
+        }
+    }
+}
+
+pub fn expand_app_exe_targets(app_name: &str, exe_paths: &[String], live_pids: &[u32]) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+
+    for p in exe_paths {
+        if let Some(valid) = canonicalize_exe_for_firewall(p) {
+            if seen.insert(valid.to_ascii_lowercase()) {
+                targets.push(valid);
+            }
+        }
+    }
+    for p in win_telemetry::query_exe_paths_for_pids(live_pids) {
+        if let Some(valid) = canonicalize_exe_for_firewall(&p) {
+            if seen.insert(valid.to_ascii_lowercase()) {
+                targets.push(valid);
+            }
+        }
+    }
+    let svc_seed = targets.clone();
+    for svc in list_services_for_app(app_name, &svc_seed) {
+        if let Some(exe) = extract_exe_from_command(&svc.image_path) {
+            if let Some(valid) = canonicalize_exe_for_firewall(&exe) {
+                if seen.insert(valid.to_ascii_lowercase()) {
+                    targets.push(valid);
+                }
+            }
+        }
+    }
+
+    // Recursively discover sibling/helper .exe binaries inside dedicated app install roots
+    let mut scanned_roots = HashSet::new();
+    let snapshot = targets.clone();
+    for exe in &snapshot {
+        if let Some((root_low, _)) = install_root_for(exe) {
+            if root_low.contains(r"\windows\")
+                || root_low.ends_with(r"\desktop")
+                || root_low.ends_with(r"\downloads")
+                || root_low.ends_with(r"\temp")
+                || root_low.ends_with(r"\program files")
+                || root_low.ends_with(r"\program files (x86)")
+            {
+                continue;
+            }
+            if scanned_roots.insert(root_low.clone()) {
+                collect_exes_recursive(Path::new(&root_low), 0, 4, &mut targets, &mut seen);
+            }
+        }
+    }
+
+    targets
+}
+
+fn add_bidirectional_block_rule(
+    store: &Store,
+    app_key: &str,
+    app_name: &str,
+    valid_exe: &str,
+    remote_ip: Option<&str>,
+    rule_type: &str,
+) -> Result<(), String> {
+    let mut last_err = String::new();
+    let mut created = 0usize;
+
+    for (dir, dir_tag) in [("out", "Out"), ("in", "In")] {
+        let seed = if let Some(ip) = remote_ip {
+            format!("{}:{}:{}:{}", app_key, ip, valid_exe.to_ascii_lowercase(), dir)
+        } else {
+            format!("{}:{}:{}", app_key, valid_exe.to_ascii_lowercase(), dir)
+        };
+        let prefix = if remote_ip.is_some() {
+            format!("BlockIP{}", dir_tag)
+        } else {
+            format!("BlockApp{}", dir_tag)
+        };
+        let rule_name = deterministic_rule_name(&prefix, &seed);
+        let rule_id = if remote_ip.is_some() {
+            format!("fw_ip_{}_{}", app_key, deterministic_rule_name(dir_tag, &seed))
+        } else {
+            format!("fw_app_{}_{}", app_key, deterministic_rule_name(dir_tag, &seed))
+        };
+
+        let _ = hidden_cmd("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", rule_name)])
+            .output();
+
+        let mut args = vec![
+            "advfirewall".to_string(),
+            "firewall".to_string(),
+            "add".to_string(),
+            "rule".to_string(),
+            format!("name={}", rule_name),
+            format!("dir={}", dir),
+            "action=block".to_string(),
+            format!("program={}", valid_exe),
+            "enable=yes".to_string(),
+            "profile=any".to_string(),
+            "interfacetype=any".to_string(),
+            "protocol=any".to_string(),
+            "description=KeepEye reversible bidirectional block rule".to_string(),
+        ];
+        if let Some(ip) = remote_ip {
+            args.push(format!("remoteip={}", ip));
+        }
+
+        let out = hidden_cmd("netsh")
+            .args(&args)
+            .output()
+            .map_err(|e| format!("调用防火墙失败: {}", e))?;
+
+        if !out.status.success() {
+            let msg = String::from_utf8_lossy(&out.stderr);
+            let fallback = String::from_utf8_lossy(&out.stdout);
+            last_err = format!("{} {}", msg.trim(), fallback.trim());
+            continue;
+        }
+
+        store.upsert_audit_rule(&AuditRule {
+            id: rule_id,
+            app_key: app_key.to_string(),
+            app_name: app_name.to_string(),
+            exe_path: valid_exe.to_string(),
+            rule_type: rule_type.to_string(),
+            target: remote_ip.unwrap_or(valid_exe).to_string(),
+            rule_name,
+            original_value: "allow".to_string(),
+            active: true,
+            created_at: Utc::now().timestamp(),
+        })?;
+        created += 1;
+    }
+
+    if created == 0 {
+        return Err(last_err);
+    }
+    Ok(())
+}
+
 pub fn set_app_network_blocked(
     store: &Store,
     app_key: &str,
     app_name: &str,
     exe_paths: &[String],
+    live_pids: &[u32],
     blocked: bool,
 ) -> Result<bool, String> {
     if !blocked {
@@ -66,15 +275,7 @@ pub fn set_app_network_blocked(
         return Ok(false);
     }
 
-    let mut targets = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for p in exe_paths {
-        if let Ok(valid) = validate_exe_path(p) {
-            if seen.insert(valid.to_ascii_lowercase()) {
-                targets.push(valid);
-            }
-        }
-    }
+    let targets = expand_app_exe_targets(app_name, exe_paths, live_pids);
     if targets.is_empty() {
         return Err("没有可配置的 .exe 组件路径".to_string());
     }
@@ -82,117 +283,202 @@ pub fn set_app_network_blocked(
     let mut created = 0usize;
     let mut last_err = String::new();
     for valid_exe in targets {
-        let seed = format!("{}:{}", app_key, valid_exe.to_ascii_lowercase());
-        let rule_name = deterministic_rule_name("BlockApp", &seed);
-        let rule_id = format!("fw_app_{}_{}", app_key, deterministic_rule_name("C", &seed));
-
-        let _ = hidden_cmd("netsh")
-            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", rule_name)])
-            .output();
-        let out = hidden_cmd("netsh")
-            .args([
-                "advfirewall",
-                "firewall",
-                "add",
-                "rule",
-                &format!("name={}", rule_name),
-                "dir=out",
-                "action=block",
-                &format!("program={}", valid_exe),
-                "enable=yes",
-                "profile=any",
-                "description=KeepEye reversible outbound block rule",
-            ])
-            .output()
-            .map_err(|e| format!("调用防火墙失败: {}", e))?;
-
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stderr);
-            let fallback = String::from_utf8_lossy(&out.stdout);
-            last_err = format!("{} {}", msg.trim(), fallback.trim());
-            continue;
+        match add_bidirectional_block_rule(store, app_key, app_name, &valid_exe, None, "firewall_app") {
+            Ok(()) => created += 1,
+            Err(e) => last_err = e,
         }
-
-        store.upsert_audit_rule(&AuditRule {
-            id: rule_id,
-            app_key: app_key.to_string(),
-            app_name: app_name.to_string(),
-            exe_path: valid_exe.clone(),
-            rule_type: "firewall_app".to_string(),
-            target: valid_exe,
-            rule_name,
-            original_value: "allow".to_string(),
-            active: true,
-            created_at: Utc::now().timestamp(),
-        })?;
-        created += 1;
     }
 
     if created == 0 {
         return Err(format!("创建防火墙规则失败（需要管理员权限）: {}", last_err));
     }
+
+    // Immediately terminate existing established TCP connections (e.g. Lark WebSocket/TLS sessions)
+    let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, None);
     Ok(true)
+}
+
+pub fn ensure_blocked_components_covered(
+    store: &Store,
+    app_key: &str,
+    app_name: &str,
+    live_exes: &[String],
+    live_pids: &[u32],
+) {
+    let Ok(existing) = store.list_active_rules_for_app_type(app_key, "firewall_app") else {
+        return;
+    };
+    if existing.is_empty() {
+        return;
+    }
+    let covered: HashSet<String> = existing
+        .iter()
+        .map(|r| r.target.to_ascii_lowercase())
+        .collect();
+    for exe in live_exes {
+        if let Some(valid) = canonicalize_exe_for_firewall(exe) {
+            if !covered.contains(&valid.to_ascii_lowercase()) {
+                let _ = add_bidirectional_block_rule(store, app_key, app_name, &valid, None, "firewall_app");
+            }
+        }
+    }
+    let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, None);
 }
 
 pub fn set_ip_blocked(
     store: &Store,
     app_key: &str,
     app_name: &str,
-    exe_path: &str,
+    exe_paths: &[String],
+    live_pids: &[u32],
     remote_ip: &str,
     blocked: bool,
 ) -> Result<bool, String> {
     let valid_ip = validate_ip_addr(remote_ip)?;
-    let rule_name = deterministic_rule_name("BlockIP", &format!("{}:{}", app_key, valid_ip));
-    let rule_id = format!("fw_ip_{}_{}", app_key, valid_ip.replace(':', "_"));
 
     if blocked {
-        let mut args = vec![
-            "advfirewall".to_string(),
-            "firewall".to_string(),
-            "add".to_string(),
-            "rule".to_string(),
-            format!("name={}", rule_name),
-            "dir=out".to_string(),
-            "action=block".to_string(),
-            format!("remoteip={}", valid_ip),
-            "enable=yes".to_string(),
-            "profile=any".to_string(),
-            "description=KeepEye reversible IP block rule".to_string(),
-        ];
-        if let Ok(valid_exe) = validate_exe_path(exe_path) {
-            args.push(format!("program={}", valid_exe));
+        let targets = expand_app_exe_targets(app_name, exe_paths, live_pids);
+        let mut created = 0usize;
+        let mut last_err = String::new();
+        if !targets.is_empty() {
+            for valid_exe in &targets {
+                match add_bidirectional_block_rule(store, app_key, app_name, valid_exe, Some(&valid_ip), "firewall_ip") {
+                    Ok(()) => created += 1,
+                    Err(e) => last_err = e,
+                }
+            }
+        } else {
+            for (dir, dir_tag) in [("out", "Out"), ("in", "In")] {
+                let seed = format!("{}:{}:{}", app_key, valid_ip, dir);
+                let rule_name = deterministic_rule_name(&format!("BlockIP{}", dir_tag), &seed);
+                let rule_id = format!("fw_ip_{}_{}", app_key, deterministic_rule_name(dir_tag, &seed));
+                let _ = hidden_cmd("netsh")
+                    .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", rule_name)])
+                    .output();
+                let out = hidden_cmd("netsh")
+                    .args([
+                        "advfirewall",
+                        "firewall",
+                        "add",
+                        "rule",
+                        &format!("name={}", rule_name),
+                        &format!("dir={}", dir),
+                        "action=block",
+                        &format!("remoteip={}", valid_ip),
+                        "enable=yes",
+                        "profile=any",
+                        "interfacetype=any",
+                        "protocol=any",
+                        "description=KeepEye reversible IP block rule",
+                    ])
+                    .output()
+                    .map_err(|e| format!("调用防火墙失败: {}", e))?;
+                if out.status.success() {
+                    store.upsert_audit_rule(&AuditRule {
+                        id: rule_id,
+                        app_key: app_key.to_string(),
+                        app_name: app_name.to_string(),
+                        exe_path: String::new(),
+                        rule_type: "firewall_ip".to_string(),
+                        target: valid_ip.clone(),
+                        rule_name,
+                        original_value: "allow".to_string(),
+                        active: true,
+                        created_at: Utc::now().timestamp(),
+                    })?;
+                    created += 1;
+                } else {
+                    last_err = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                }
+            }
         }
-        let _ = hidden_cmd("netsh")
-            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", rule_name)])
-            .output();
-        let out = hidden_cmd("netsh")
-            .args(&args)
-            .output()
-            .map_err(|e| format!("调用防火墙失败: {}", e))?;
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stdout);
-            return Err(format!("屏蔽 IP 失败（需要管理员权限）: {}", msg.trim()));
+        if created == 0 {
+            return Err(format!("屏蔽 IP 失败（需要管理员权限）: {}", last_err));
         }
-
-        store.upsert_audit_rule(&AuditRule {
-            id: rule_id,
-            app_key: app_key.to_string(),
-            app_name: app_name.to_string(),
-            exe_path: exe_path.to_string(),
-            rule_type: "firewall_ip".to_string(),
-            target: valid_ip,
-            rule_name,
-            original_value: "allow".to_string(),
-            active: true,
-            created_at: Utc::now().timestamp(),
-        })?;
+        let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, Some(&valid_ip));
         Ok(true)
     } else {
-        remove_firewall_rule_by_name(&rule_name)?;
-        store.mark_audit_rule_inactive(&rule_id)?;
+        let active_rules = store.list_active_rules_for_app_type(app_key, "firewall_ip")?;
+        let mut removed = false;
+        for rule in active_rules {
+            if rule.target.eq_ignore_ascii_case(&valid_ip) {
+                let _ = remove_firewall_rule_by_name(&rule.rule_name);
+                let _ = store.mark_audit_rule_inactive(&rule.id);
+                removed = true;
+            }
+        }
+        if !removed {
+            let legacy_name = deterministic_rule_name("BlockIP", &format!("{}:{}", app_key, valid_ip));
+            let legacy_id = format!("fw_ip_{}_{}", app_key, valid_ip.replace(':', "_"));
+            let _ = remove_firewall_rule_by_name(&legacy_name);
+            let _ = store.mark_audit_rule_inactive(&legacy_id);
+        }
         Ok(false)
     }
+}
+
+static NET_DIAG_CACHE: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, Vec<String>)>> =
+    std::sync::OnceLock::new();
+
+pub fn diagnose_network_blocking(active_ips: &HashSet<(String, u16, String)>) -> Vec<String> {
+    let mut warnings = {
+        let cell = NET_DIAG_CACHE.get_or_init(|| {
+            std::sync::Mutex::new((
+                std::time::Instant::now() - std::time::Duration::from_secs(60),
+                Vec::new(),
+            ))
+        });
+        let mut guard = match cell.lock() {
+            Ok(g) => g,
+            Err(_) => return Vec::new(),
+        };
+        if guard.0.elapsed() >= std::time::Duration::from_secs(15) {
+            let mut sys_warnings = Vec::new();
+            #[cfg(windows)]
+            {
+                let profiles = [
+                    ("DomainProfile", "域网络"),
+                    ("StandardProfile", "专用网络"),
+                    ("PublicProfile", "公用网络"),
+                ];
+                for (key_name, label) in profiles {
+                    let sub = format!(
+                        r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\{}",
+                        key_name
+                    );
+                    if read_reg_u32(true, &sub, "EnableFirewall") == Some(0) {
+                        sys_warnings.push(format!("Windows 防火墙「{}」配置档已关闭，拦截规则可能不生效", label));
+                    }
+                    if let Some(ex) = read_reg_string(true, &sub, "ExcludedInterfaces")
+                        .or_else(|| read_reg_string(true, &sub, "DisabledInterfaceAliases"))
+                    {
+                        if !ex.trim().is_empty() && !ex.trim().eq_ignore_ascii_case("NotConfigured") {
+                            sys_warnings.push(format!("防火墙「{}」存在排除网卡 ({})，相关流量可能绕过拦截", label, ex.trim()));
+                        }
+                    }
+                }
+                if read_reg_u32(
+                    false,
+                    r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+                    "ProxyEnable",
+                ) == Some(1)
+                {
+                    sys_warnings.push("检测到系统已启用本地/HTTP 代理，走代理回环的流量可能绕过按程序禁网规则".to_string());
+                }
+            }
+            guard.1 = sys_warnings;
+            guard.0 = std::time::Instant::now();
+        }
+        guard.1.clone()
+    };
+
+    let has_loopback = active_ips
+        .iter()
+        .any(|(ip, _, _)| ip == "127.0.0.1" || ip == "::1");
+    if has_loopback {
+        warnings.push("该软件存在本机回环连接 (127.0.0.1/::1)，若通过本地代理/TUN 转发可能绕过常规防火墙规则".to_string());
+    }
+    warnings
 }
 
 fn remove_firewall_rule_by_name(rule_name: &str) -> Result<(), String> {
@@ -440,8 +726,8 @@ pub fn list_privacy_capabilities_for_app(exe_paths: &[String]) -> Vec<PrivacyCap
     let mut caps = Vec::new();
     for &(cap, label, uri) in PRIVACY_CAPABILITIES {
         let mut global_allowed = true;
-        let mut last_start: Option<i64> = None;
-        let mut last_stop: Option<i64> = None;
+        let mut last_start_ms: Option<i64> = None;
+        let mut last_stop_ms: Option<i64> = None;
 
         #[cfg(windows)]
         {
@@ -457,32 +743,102 @@ pub fn list_privacy_capabilities_for_app(exe_paths: &[String]) -> Vec<PrivacyCap
                 if !encoded_exe.is_empty() {
                     let np_key = format!(r"{}\NonPackaged\{}", base, encoded_exe);
                     if let Some(ft) = read_reg_u64(false, &np_key, "LastUsedTimeStart") {
-                        let ts = filetime_to_unix(ft);
-                        if ts > last_start {
-                            last_start = ts;
-                        }
-                    }
-                    if let Some(ft) = read_reg_u64(false, &np_key, "LastUsedTimeStop") {
-                        let ts = filetime_to_unix(ft);
-                        if ts > last_stop {
-                            last_stop = ts;
+                        let ts_ms = filetime_to_unix_ms(ft);
+                        if ts_ms > last_start_ms {
+                            last_start_ms = ts_ms;
+                            last_stop_ms = read_reg_u64(false, &np_key, "LastUsedTimeStop")
+                                .and_then(filetime_to_unix_ms);
                         }
                     }
                 }
             }
         }
 
+        let in_use = match (last_start_ms, last_stop_ms) {
+            (Some(s), None) => s > 0,
+            (Some(s), Some(e)) => e < s,
+            _ => false,
+        };
+
         caps.push(PrivacyCapability {
             capability: cap.to_string(),
             label: label.to_string(),
             global_allowed,
-            last_used_start: last_start,
-            last_used_stop: last_stop,
+            last_used_start: last_start_ms.map(|ms| ms / 1000),
+            last_used_stop: last_stop_ms.map(|ms| ms / 1000),
+            last_used_start_ms: last_start_ms,
+            last_used_stop_ms: last_stop_ms,
+            in_use,
             settings_uri: uri.to_string(),
             can_toggle: true,
         });
     }
     caps
+}
+
+pub fn snapshot_all_privacy_usages() -> Vec<ConsentStoreUsage> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        for &(cap, label, _) in PRIVACY_CAPABILITIES {
+            let base = format!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{}",
+                cap
+            );
+            // NonPackaged Win32 executables
+            let np_base = format!(r"{}\NonPackaged", base);
+            for sub in enum_reg_subkeys(false, &np_base) {
+                let np_key = format!(r"{}\{}", np_base, sub);
+                if let Some(start_ft) = read_reg_u64(false, &np_key, "LastUsedTimeStart") {
+                    if let Some(started_at_ms) = filetime_to_unix_ms(start_ft) {
+                        let stop_ft = read_reg_u64(false, &np_key, "LastUsedTimeStop").unwrap_or(0);
+                        let ended_at_ms = filetime_to_unix_ms(stop_ft).filter(|&e| e >= started_at_ms);
+                        let exe_path = sub.replace('#', "\\");
+                        let display_name = Path::new(&exe_path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&sub)
+                            .to_string();
+                        out.push(ConsentStoreUsage {
+                            capability: cap.to_string(),
+                            label: label.to_string(),
+                            exe_path,
+                            display_name,
+                            is_packaged: false,
+                            started_at_ms,
+                            ended_at_ms,
+                            in_use: ended_at_ms.is_none(),
+                        });
+                    }
+                }
+            }
+            // Packaged UWP/Store apps
+            for sub in enum_reg_subkeys(false, &base) {
+                if sub.eq_ignore_ascii_case("NonPackaged") {
+                    continue;
+                }
+                let pkg_key = format!(r"{}\{}", base, sub);
+                if let Some(start_ft) = read_reg_u64(false, &pkg_key, "LastUsedTimeStart") {
+                    if let Some(started_at_ms) = filetime_to_unix_ms(start_ft) {
+                        let stop_ft = read_reg_u64(false, &pkg_key, "LastUsedTimeStop").unwrap_or(0);
+                        let ended_at_ms = filetime_to_unix_ms(stop_ft).filter(|&e| e >= started_at_ms);
+                        let display_name = sub.split('_').next().unwrap_or(&sub).to_string();
+                        out.push(ConsentStoreUsage {
+                            capability: cap.to_string(),
+                            label: label.to_string(),
+                            exe_path: format!("pkg:{}", sub),
+                            display_name,
+                            is_packaged: true,
+                            started_at_ms,
+                            ended_at_ms,
+                            in_use: ended_at_ms.is_none(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn toggle_privacy_capability(
@@ -871,7 +1227,7 @@ fn read_reg_u32(is_hklm: bool, subkey: &str, value_name: &str) -> Option<u32> {
 }
 
 #[cfg(windows)]
-fn filetime_to_unix(ft: u64) -> Option<i64> {
+fn filetime_to_unix_ms(ft: u64) -> Option<i64> {
     if ft == 0 {
         return None;
     }
@@ -880,7 +1236,47 @@ fn filetime_to_unix(ft: u64) -> Option<i64> {
     if ft <= EPOCH_DIFF_100NS {
         return None;
     }
-    Some(((ft - EPOCH_DIFF_100NS) / 10_000_000) as i64)
+    Some(((ft - EPOCH_DIFF_100NS) / 10_000) as i64)
+}
+
+#[cfg(windows)]
+fn enum_reg_subkeys(is_hklm: bool, subkey: &str) -> Vec<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ,
+    };
+    let mut out = Vec::new();
+    let root: HKEY = if is_hklm { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
+    let sub_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
+            return out;
+        }
+        let mut idx = 0u32;
+        while idx < 512 {
+            let mut name_buf = [0u16; 512];
+            let mut name_len = name_buf.len() as u32;
+            let err = RegEnumKeyExW(
+                hkey,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            );
+            if err.is_err() {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&name_buf[..name_len as usize]));
+            idx += 1;
+        }
+        let _ = RegCloseKey(hkey);
+    }
+    out
 }
 
 #[cfg(windows)]

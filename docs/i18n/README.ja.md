@@ -12,6 +12,15 @@
 
 ---
 
+## v0.2.0 の新機能
+
+- **ミリ秒単位の権限呼び出し履歴と個別確認** — ETW の `EventHeader.TimeStamp` および 12 種類の Windows `ConsentStore` プライバシー権限（UWP パッケージアプリ含む）のミリ秒 `FILETIME` を記録し、重複排除付き `permission_invocations` テーブル、絞り込み・検索対応イベント一覧、ネイティブ `<dialog>` 詳細ビューを追加しました。
+- **双方向フルスイート・ファイアウォール遮断と既存接続の即時切断** — インストール先ディレクトリ、稼働 PID、関連サービスから全 `.exe`（Lark/Feishu 含む）を自動検出し、`dir=out` + `dir=in`（`profile=any`/`interfacetype=any`/`protocol=any`）を適用。`SetTcpEntry`（`MIB_TCP_STATE_DELETE_TCB`）で既存 TCP 接続を即時切断し、子プロセス自動カバーとファイアウォール/NIC/プロキシ診断警告も備えます。
+- **アプリ別・領域外アクセス検知と許可リスト** — 各アプリの想定ホーム領域（`derive_auto_allowed_roots`）を自動推定し、`cross_app_data_access`・`user_personal_area_access`・`out_of_scope_drive_access` を検知。アプリごとのカスタム許可ディレクトリ（`app_allowed_scopes`）を追加・管理できます。
+- **WebView2 外部通信抑止と安全な終了ガード** — `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` を注入して Chromium のバックグラウンド通信・テレメトリ・SmartScreen・外部 DNS 解決を無効化（`keepeye.exe` と `NetworkService` は外部接続 0）。また `frontend_ready` ハンドシェイクにより UI 未ロード時でも安全にウィンドウを閉じられます。
+
+---
+
 ## 主な機能
 
 - **100% オフライン & 外部通信ゼロ** — テレメトリ、クラウド送信、自動更新は一切ありません。厳格な Tauri CSP（`connect-src 'self' ipc: http://ipc.localhost`）を適用し、すべてのデータはローカルの `%LOCALAPPDATA%\KeepEye\keepeye.db`（7 日間ローリングの SQLite WAL）にのみ保存されます。
@@ -19,9 +28,9 @@
 - **段階的な権限モード**
   - **標準モード（非管理者）**：すぐに使用可能。読み込みモジュールディレクトリ、ライブ / ベースライン I/O カウンタ、アクティブな TCP IPv4/IPv6 外部接続、ローカルオフライン DNS キャッシュ解決（CNAME チェーン対応）、`HKCU` スタートアップ、Windows プライバシー `ConsentStore`、関連サービス・ドライバ監査に対応します。
   - **管理者 ETW モード（ワンクリック昇格）**：Windows TDH プロパティ解析を用いたリアルタイム ETW 監視（`Kernel-File`、`Kernel-Registry`、`Kernel-Network`、`Kernel-Process`、`DNS-Client`）と、Windows ファイアウォールおよびシステムレベルの可逆権限制御を有効化します。
-- **越境挙動センチネル** — 7 つの低頻度ルール（`installed_apps_scan`、`hardware_fingerprint`、`browser_data_access`、`credential_access`、`startup_registry_write`、`recon_child_process`、`telemetry_domain`）で不審なアクセスを検出し、関連する Windows サービスとカーネルドライバを表示します。
+- **越境挙動センチネル** — 10 個の低頻度・領域外ルール（`installed_apps_scan`、`hardware_fingerprint`、`browser_data_access`、`credential_access`、`startup_registry_write`、`recon_child_process`、`telemetry_domain`、`cross_app_data_access`、`user_personal_area_access`、`out_of_scope_drive_access`）とアプリ別許可リストで不審なアクセスを検出し、関連サービス・カーネルドライバを表示します。
 - **安全かつ完全に可逆な権限コントロール**
-  - スイート単位・IP 単位の Windows ファイアウォール送信ブロック（`KeepEye_*` ルール）
+  - スイート単位・IP 単位の双方向（`in` + `out`）Windows ファイアウォール遮断（`KeepEye_*` ルール、既存 TCP 即時切断・NIC/プロキシ警告付き）
   - スタートアップレジストリ、スタートアップフォルダ（自動バックアップ）、タスクスケジューラの無効化 / 復元
   - Windows プライバシー `ConsentStore` 切り替えと許可リスト済み `ms-settings:privacy-*` ショートカット
   - プロセストークン権限監査と一時停止 / 再開 / 終了（重要システムプロセス保護付き）
@@ -32,7 +41,7 @@
 
 ## 単体 EXE でのポータブル利用
 
-Windows 10/11 では、単体の `keepeye.exe`（約 4.6 MB）をコピーするだけでそのまま起動できます。Node.js・Rust・SQLite などの追加ランタイムは不要です。
+Windows 10/11 では、単体の `keepeye.exe`（約 4.7 MB）をコピーするだけでそのまま起動できます。Node.js・Rust・SQLite などの追加ランタイムは不要です。
 
 - **WebView2**：OS 標準の Microsoft Edge WebView2 Runtime を再利用します（Windows 11 および一般的な Windows 10 に標準搭載）。
 - **データの分離保存**：履歴や設定は `%LOCALAPPDATA%\KeepEye\keepeye.db` に保存されるため、`keepeye.exe` を移動してもデータは消えません。

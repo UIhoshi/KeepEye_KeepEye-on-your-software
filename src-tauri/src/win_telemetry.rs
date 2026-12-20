@@ -17,9 +17,9 @@ use windows::{
     core::{PCWSTR, PWSTR},
     Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, LUID},
     Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
-        MIB_UDP6TABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
-        UDP_TABLE_OWNER_PID,
+        GetExtendedTcpTable, SetTcpEntry, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_LH,
+        MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_DELETE_TCB, MIB_UDP6TABLE_OWNER_PID,
+        MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
     },
     Win32::Networking::WinSock::{AF_INET, AF_INET6},
     Win32::Security::{
@@ -544,6 +544,108 @@ pub fn snapshot_active_connections() -> Vec<ActiveNetConn> {
         let _ = (MIB_UDPTABLE_OWNER_PID::default(), MIB_UDP6TABLE_OWNER_PID::default(), UDP_TABLE_OWNER_PID, ERROR_INSUFFICIENT_BUFFER);
     }
     conns
+}
+
+/// Terminates already-established IPv4 TCP connections belonging to the specified PIDs
+/// by sending MIB_TCP_STATE_DELETE_TCB via SetTcpEntry (closes persistent WebSocket/TLS channels).
+/// Skips loopback connections unless remote_ip_filter explicitly targets them.
+#[cfg(windows)]
+pub fn terminate_tcp_connections_for_pids(pids: &[u32], remote_ip_filter: Option<&str>) -> usize {
+    if pids.is_empty() {
+        return 0;
+    }
+    let pid_set: HashSet<u32> = pids.iter().copied().collect();
+    let mut killed = 0usize;
+    unsafe {
+        let mut size = 0u32;
+        let _ = GetExtendedTcpTable(None, &mut size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0);
+        if size == 0 {
+            return 0;
+        }
+        let mut buf = vec![0u8; size as usize + 64];
+        if GetExtendedTcpTable(
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        ) != 0
+        {
+            return 0;
+        }
+        let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize);
+        for row in rows {
+            if !pid_set.contains(&row.dwOwningPid) {
+                continue;
+            }
+            let remote_ip = Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes());
+            let rport = u16::from_be(row.dwRemotePort as u16);
+            if rport == 0 || remote_ip.is_unspecified() {
+                continue;
+            }
+            if let Some(filter) = remote_ip_filter {
+                if !remote_ip.to_string().eq_ignore_ascii_case(filter) {
+                    continue;
+                }
+            } else if remote_ip.is_loopback() {
+                continue;
+            }
+            let mut tcp_row = MIB_TCPROW_LH::default();
+            tcp_row.Anonymous.dwState = MIB_TCP_STATE_DELETE_TCB.0 as u32;
+            tcp_row.dwLocalAddr = row.dwLocalAddr;
+            tcp_row.dwLocalPort = row.dwLocalPort;
+            tcp_row.dwRemoteAddr = row.dwRemoteAddr;
+            tcp_row.dwRemotePort = row.dwRemotePort;
+            if SetTcpEntry(&tcp_row) == 0 {
+                killed += 1;
+            }
+        }
+    }
+    killed
+}
+
+#[cfg(not(windows))]
+pub fn terminate_tcp_connections_for_pids(_pids: &[u32], _remote_ip_filter: Option<&str>) -> usize {
+    0
+}
+
+#[cfg(windows)]
+pub fn query_exe_paths_for_pids(pids: &[u32]) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    unsafe {
+        for &pid in pids {
+            if pid <= 4 {
+                continue;
+            }
+            if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut path_buf = [0u16; 1024];
+                let mut path_len = path_buf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    proc_h,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(path_buf.as_mut_ptr()),
+                    &mut path_len,
+                )
+                .is_ok()
+                {
+                    let p = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                    if !p.is_empty() && seen.insert(p.to_ascii_lowercase()) {
+                        paths.push(p);
+                    }
+                }
+                let _ = CloseHandle(proc_h);
+            }
+        }
+    }
+    paths
+}
+
+#[cfg(not(windows))]
+pub fn query_exe_paths_for_pids(_pids: &[u32]) -> Vec<String> {
+    Vec::new()
 }
 
 /// Reads the local Windows DNS resolver cache completely offline via `ipconfig /displaydns`.

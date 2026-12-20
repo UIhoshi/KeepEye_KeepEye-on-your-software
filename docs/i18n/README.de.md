@@ -12,6 +12,15 @@ Minimalistischer, **100 % lokaler** Windows-Software-Verhaltensmonitor ohne ausg
 
 ---
 
+## Neu in v0.2.0
+
+- **Millisekundengenaue Berechtigungsaufrufe** — Erfasst Kernel-`EventHeader.TimeStamp` (ETW) und 12 Windows-`ConsentStore`-Berechtigungen (inkl. UWP-Paketen) in der deduplizierten Tabelle `permission_invocations` samt filterbarem Ereignisprotokoll und nativem `<dialog>`-Detailinspektor.
+- **Bidirektionale Firewall-Sperren & sofortige TCP-Trennung** — Erweitert alle zugehörigen `.exe`-Komponenten (inkl. Lark/Feishu), setzt `dir=out`- und `dir=in`-Regeln (`profile=any`/`interfacetype=any`/`protocol=any`), beendet bestehende TCP-Verbindungen via `SetTcpEntry` (`MIB_TCP_STATE_DELETE_TCB`) und warnt bei deaktivierter Firewall, ausgeschlossenen NICs oder lokalem Proxy.
+- **App-spezifische Bereichsüberschreitungen & Allowlist** — Leitet erlaubte Basisverzeichnisse automatisch ab (`derive_auto_allowed_roots`), meldet `cross_app_data_access`, `user_personal_area_access` und `out_of_scope_drive_access` und bietet eine benutzerdefinierte Verzeichnis-Allowlist (`app_allowed_scopes`).
+- **WebView2-Härtung & sicherer Schließen-Schutz** — Setzt `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` gegen Hintergrundnetzwerk, Telemetrie, SmartScreen und externe DNS-Auflösung (`keepeye.exe` & `NetworkService`: 0 externe Verbindungen) sowie einen `frontend_ready`-Handshake gegen blockierte Fenster beim Schließen.
+
+---
+
 ## Funktionen
 
 - **100 % offline & keine ausgehenden Verbindungen** — Keine Telemetrie, keine Cloud-Aufrufe, keine Auto-Updater. Abgesichert durch eine strikte Tauri-CSP (`connect-src 'self' ipc: http://ipc.localhost`). Alle Daten verbleiben lokal in `%LOCALAPPDATA%\KeepEye\keepeye.db` (rollierender 7-Tage-SQLite-WAL-Speicher).
@@ -32,7 +41,7 @@ Minimalistischer, **100 % lokaler** Windows-Software-Verhaltensmonitor ohne ausg
 
 ## Nutzung als einzelne EXE-Datei
 
-Unter Windows 10/11 kann die einzelne Datei `keepeye.exe` (ca. 4,6 MB) direkt kopiert und gestartet werden — ohne zusätzliche Installation von Node.js, Rust oder SQLite.
+Unter Windows 10/11 kann die einzelne Datei `keepeye.exe` (ca. 4,7 MB) direkt kopiert und gestartet werden — ohne zusätzliche Installation von Node.js, Rust oder SQLite.
 
 - **WebView2**: Nutzt die in Windows integrierte Microsoft Edge WebView2 Runtime (unter Windows 11 und den meisten Windows-10-Systemen vorinstalliert).
 - **Unabhängige Daten**: Verlauf und Einstellungen liegen in `%LOCALAPPDATA%\KeepEye\keepeye.db`; beim Verschieben von `keepeye.exe` gehen keine Daten verloren.
