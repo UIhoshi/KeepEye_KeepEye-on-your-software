@@ -44,16 +44,17 @@ struct AppState {
     is_elevated: bool,
     is_paused: Arc<AtomicBool>,
     frontend_ready: Arc<AtomicBool>,
+    tray_items: Mutex<Option<(MenuItem<tauri::Wry>, MenuItem<tauri::Wry>, MenuItem<tauri::Wry>)>>,
     etw: Mutex<EtwHandle>,
     started_at: Instant,
 }
 
 fn integrity_rank(level: &str) -> u8 {
-    match level {
-        "系统级权限" => 4,
-        "管理员权限" => 3,
-        "标准权限" => 2,
-        "低完整性" => 1,
+    match level.trim() {
+        "System" | "系统级权限" => 4,
+        "Admin" | "Administrator" | "High" | "管理员权限" => 3,
+        "Standard" | "Standard User" | "Medium" | "标准权限" | "标准" => 2,
+        "Low" | "Low Integrity" | "低完整性" => 1,
         _ => 0,
     }
 }
@@ -121,7 +122,7 @@ fn spawn_collector(
     let etw_handle = if is_elevated {
         etw::start_etw(tx)
     } else {
-        EtwHandle::inactive("当前未以管理员权限运行，处于基础只读监控模式".to_string())
+        EtwHandle::inactive("Not running as administrator; operating in basic read-only monitoring mode".to_string())
     };
     let etw_is_active = etw_handle.active;
 
@@ -252,12 +253,12 @@ fn spawn_collector(
                                                                 Some(0),
                                                                 "recorded".to_string(),
                                                                 sev.to_string(),
-                                                                oos_reason.clone().unwrap_or_else(|| if is_write { "敏感写入".to_string() } else { "敏感读取".to_string() }),
+                                                                oos_reason.clone().unwrap_or_else(|| if is_write { "Sensitive write".to_string() } else { "Sensitive read".to_string() }),
                                                             ));
                                                         }
                                                     }
                                                     if (is_sens || event_buf.len() < 140) && event_buf.len() < 320 {
-                                                        let detail = oos_reason.unwrap_or_else(|| if is_write { "写入文件".to_string() } else { "读取文件".to_string() });
+                                                        let detail = oos_reason.unwrap_or_else(|| if is_write { "File write".to_string() } else { "File read".to_string() });
                                                         event_buf.push((
                                                             app_key.clone(),
                                                             ts_ms,
@@ -310,7 +311,7 @@ fn spawn_collector(
                                                             Some(0),
                                                             "recorded".to_string(),
                                                             sev.to_string(),
-                                                            if is_write { "敏感注册表写入".to_string() } else { "敏感注册表读取".to_string() },
+                                                            if is_write { "Sensitive registry write".to_string() } else { "Sensitive registry read".to_string() },
                                                         ));
                                                     }
                                                 }
@@ -322,7 +323,7 @@ fn spawn_collector(
                                                         pid_exe.clone(),
                                                         "registry".to_string(),
                                                         key_path,
-                                                        if is_write { "修改注册表" } else { "读取注册表" }.to_string(),
+                                                        if is_write { "Registry write" } else { "Registry read" }.to_string(),
                                                         is_sens,
                                                         matched_rule,
                                                     ));
@@ -367,7 +368,7 @@ fn spawn_collector(
                                                         "network".to_string(),
                                                         format!("{}:{}", remote_ip, remote_port),
                                                         if domain.is_empty() {
-                                                            format!("{} 外联通信", protocol)
+                                                            format!("{} outbound", protocol)
                                                         } else {
                                                             format!("{} → {}", protocol, domain)
                                                         },
@@ -402,7 +403,7 @@ fn spawn_collector(
                                                             Some(0),
                                                             "recorded".to_string(),
                                                             m.severity.to_string(),
-                                                            "拉起系统侦察子进程".to_string(),
+                                                            "Spawned system recon process".to_string(),
                                                         ));
                                                     }
                                                 }
@@ -414,7 +415,7 @@ fn spawn_collector(
                                                         pid_exe.clone(),
                                                         "process".to_string(),
                                                         norm,
-                                                        "启动子进程".to_string(),
+                                                        "Spawned child process".to_string(),
                                                         is_sens,
                                                         matched_rule,
                                                     ));
@@ -563,7 +564,7 @@ fn spawn_collector(
                                             p.exe_path.clone(),
                                             if dw > dr { "file_write" } else { "file_read" }.to_string(),
                                             p.exe_path.clone(),
-                                            format!("累计 I/O +{} 读 / +{} 写", dr, dw),
+                                            format!("Cumulative I/O +{} read / +{} write", dr, dw),
                                             false,
                                             None,
                                         ));
@@ -586,7 +587,7 @@ fn spawn_collector(
                                         p.exe_path.clone(),
                                         "file_read".to_string(),
                                         p.exe_path.clone(),
-                                        format!("基线快照（累计 {} 读 / {} 写）", p.read_ops, p.write_ops),
+                                        format!("Baseline snapshot (total {} read / {} write)", p.read_ops, p.write_ops),
                                         false,
                                         None,
                                     ));
@@ -638,7 +639,7 @@ fn spawn_collector(
                                         "network".to_string(),
                                         format!("{}:{}", c.remote_ip, c.remote_port),
                                         if dom.is_empty() {
-                                            format!("{} 活跃外联连接", c.protocol)
+                                            format!("{} active outbound", c.protocol)
                                         } else {
                                             format!("{} → {}", c.protocol, dom)
                                         },
@@ -681,9 +682,9 @@ fn spawn_collector(
                             let dur_ms = usage.ended_at_ms.map(|e| e.saturating_sub(usage.started_at_ms));
                             let status = if usage.in_use { "active" } else { "completed" };
                             let detail = if usage.in_use {
-                                format!("正在调用{}", usage.label)
+                                format!("Using {}", usage.label)
                             } else {
-                                format!("调用{}{}", usage.label, if usage.is_packaged { " (打包应用)" } else { "" })
+                                format!("Accessed {}{}", usage.label, if usage.is_packaged { " (packaged app)" } else { "" })
                             };
                             perm_inv_acc.push((
                                 id.app_key,
@@ -755,7 +756,7 @@ fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatus, String>
         .etw
         .lock()
         .map(|h| (h.active, h.error.clone()))
-        .unwrap_or((false, Some("ETW 状态不可用".to_string())));
+        .unwrap_or((false, Some("ETW status unavailable".to_string())));
     let monitored_app_count = state
         .runtime
         .read()
@@ -799,7 +800,7 @@ fn get_app_detail(
     let row = state
         .store
         .get_app_row(&app_key)?
-        .ok_or_else(|| "未找到该应用记录".to_string())?;
+        .ok_or_else(|| "App record not found".to_string())?;
     let (name, exe_path, mut components, is_system, pinned, is_elevated_proc, integrity_level, last_seen) = row;
     if components.is_empty() && !exe_path.is_empty() {
         components.push(exe_path.clone());
@@ -928,7 +929,7 @@ fn set_app_network_blocked(
     let (name, exe_path, mut components, ..) = state
         .store
         .get_app_row(&app_key)?
-        .ok_or_else(|| "未找到该应用".to_string())?;
+        .ok_or_else(|| "App record not found".to_string())?;
     if components.is_empty() && !exe_path.is_empty() {
         components.push(exe_path);
     }
@@ -951,7 +952,7 @@ fn set_ip_blocked(
     let (name, exe_path, mut components, ..) = state
         .store
         .get_app_row(&app_key)?
-        .ok_or_else(|| "未找到该应用".to_string())?;
+        .ok_or_else(|| "App record not found".to_string())?;
     if components.is_empty() && !exe_path.is_empty() {
         components.push(exe_path);
     }
@@ -1004,7 +1005,7 @@ fn toggle_startup_entry(
     let (name, exe_path, ..) = state
         .store
         .get_app_row(&app_key)?
-        .ok_or_else(|| "未找到该应用".to_string())?;
+        .ok_or_else(|| "App record not found".to_string())?;
     permissions::toggle_startup_entry(&state.store, &app_key, &name, &exe_path, &entry, enable)
 }
 
@@ -1031,7 +1032,7 @@ fn suspend_or_resume_app(
     let (name, ..) = state
         .store
         .get_app_row(&app_key)?
-        .ok_or_else(|| "未找到该应用".to_string())?;
+        .ok_or_else(|| "App record not found".to_string())?;
     let pids = state
         .runtime
         .read()
@@ -1054,7 +1055,7 @@ fn terminate_app(state: State<'_, AppState>, app_key: String) -> Result<usize, S
     let (name, ..) = state
         .store
         .get_app_row(&app_key)?
-        .ok_or_else(|| "未找到该应用".to_string())?;
+        .ok_or_else(|| "App record not found".to_string())?;
     let pids = state
         .runtime
         .read()
@@ -1102,7 +1103,7 @@ fn get_app_settings(state: State<'_, AppState>) -> AppSettings {
 #[tauri::command]
 fn set_close_behavior(state: State<'_, AppState>, behavior: String) -> Result<AppSettings, String> {
     if !matches!(behavior.as_str(), "ask" | "tray" | "exit") {
-        return Err("无效的关闭行为设置".to_string());
+        return Err("Invalid close behavior setting".to_string());
     }
     state.store.set_meta("close_behavior", &behavior)?;
     Ok(AppSettings {
@@ -1116,6 +1117,23 @@ fn mark_frontend_ready(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn set_tray_labels(
+    state: State<'_, AppState>,
+    show: String,
+    toggle: String,
+    quit: String,
+) -> Result<(), String> {
+    if let Ok(guard) = state.tray_items.lock() {
+        if let Some((show_item, toggle_item, quit_item)) = guard.as_ref() {
+            let _ = show_item.set_text(show);
+            let _ = toggle_item.set_text(toggle);
+            let _ = quit_item.set_text(quit);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn perform_close_action(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -1123,7 +1141,7 @@ fn perform_close_action(
     remember: bool,
 ) -> Result<(), String> {
     if !matches!(action.as_str(), "tray" | "exit") {
-        return Err("无效的关闭动作".to_string());
+        return Err("Invalid close action".to_string());
     }
     if remember {
         state.store.set_meta("close_behavior", &action)?;
@@ -1171,7 +1189,7 @@ pub fn run() {
         build_webview2_zero_outbound_args(),
     );
 
-    let store = Arc::new(Store::open_default().expect("初始化本地 SQLite 数据库失败"));
+    let store = Arc::new(Store::open_default().expect("Failed to initialize local SQLite database"));
     let _ = store.prune_older_than_7d();
 
     let is_elevated = win_telemetry::is_current_process_elevated();
@@ -1193,6 +1211,7 @@ pub fn run() {
         is_elevated,
         is_paused,
         frontend_ready,
+        tray_items: Mutex::new(None),
         etw: Mutex::new(etw_handle),
         started_at: Instant::now(),
     };
@@ -1200,10 +1219,13 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(state)
         .setup(|app| {
-            let show_item = MenuItem::with_id(app, "show", "打开 KeepEye", true, None::<&str>)?;
-            let toggle_item = MenuItem::with_id(app, "toggle_pause", "暂停 / 继续监控", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "Open KeepEye", true, None::<&str>)?;
+            let toggle_item = MenuItem::with_id(app, "toggle_pause", "Pause / Resume Monitoring", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &toggle_item, &quit_item])?;
+            if let Ok(mut guard) = app.state::<AppState>().tray_items.lock() {
+                *guard = Some((show_item.clone(), toggle_item.clone(), quit_item.clone()));
+            }
 
             let mut builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -1298,12 +1320,13 @@ pub fn run() {
             set_close_behavior,
             perform_close_action,
             mark_frontend_ready,
+            set_tray_labels,
             get_permission_invocations,
             add_app_allowed_scope,
             remove_app_allowed_scope,
         ])
         .build(tauri::generate_context!())
-        .expect("构建 KeepEye 应用失败");
+        .expect("Failed to build KeepEye application");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
@@ -1328,5 +1351,19 @@ mod tests {
         assert!(args.contains("MAP * ~NOTFOUND"));
         assert!(args.contains("EXCLUDE tauri.localhost"));
         assert!(args.contains("EXCLUDE ipc.localhost"));
+    }
+
+    #[test]
+    fn integrity_rank_supports_english_and_legacy_chinese() {
+        assert_eq!(integrity_rank("System"), 4);
+        assert_eq!(integrity_rank("系统级权限"), 4);
+        assert_eq!(integrity_rank("Admin"), 3);
+        assert_eq!(integrity_rank("管理员权限"), 3);
+        assert_eq!(integrity_rank("Standard"), 2);
+        assert_eq!(integrity_rank("标准权限"), 2);
+        assert_eq!(integrity_rank("标准"), 2);
+        assert_eq!(integrity_rank("Low"), 1);
+        assert_eq!(integrity_rank("低完整性"), 1);
+        assert_eq!(integrity_rank("Untrusted"), 0);
     }
 }

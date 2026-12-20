@@ -2,6 +2,7 @@ import { RotateCcw, Trash2, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useI18n } from "../i18n";
 import { formatTimeShort, ruleTypeLabel } from "../lib/format";
+import { localizeAppName } from "../lib/localizeBackend";
 import type { AuditRule } from "../types";
 
 interface AuditDrawerProps {
@@ -117,8 +118,8 @@ export function AuditDrawer({
 
         {activeRules.length === 0 ? (
           <div className="empty-state" style={{ minHeight: 160 }}>
-            <span>当前没有任何被 KeepEye 修改或禁用的系统规则</span>
-            <span>所有权限控制均保持可逆记录</span>
+            <span>{t.auditEmptyTitle}</span>
+            <span>{t.auditEmptySub}</span>
           </div>
         ) : (
           <div className="perm-list">
@@ -126,7 +127,7 @@ export function AuditDrawer({
               <div key={rule.id} className="perm-row" style={{ alignItems: "flex-start" }}>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="perm-title">
-                    {rule.app_name} · {ruleTypeLabel(rule.rule_type)}
+                    {localizeAppName(rule.app_name, t)} · {ruleTypeLabel(rule.rule_type, t)}
                   </div>
                   <div
                     className="perm-sub mono"
@@ -136,7 +137,7 @@ export function AuditDrawer({
                     {rule.target}
                   </div>
                   <div className="perm-sub tabular-nums">
-                    创建于 {formatTimeShort(rule.created_at)}
+                    {t.createdAt.replace("{time}", formatTimeShort(rule.created_at))}
                   </div>
                 </div>
                 <button

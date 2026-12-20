@@ -1,5 +1,6 @@
 import { FileText, Globe, Moon, Pause, Play, Settings, Sun } from "lucide-react";
 import { LANGUAGE_OPTIONS, useI18n, type LangPref } from "../i18n";
+import { localizeEtwError } from "../lib/localizeBackend";
 import type { SystemStatus, ViewTab } from "../types";
 import { LivingTabs, type TabOption } from "./LivingTabs";
 
@@ -65,7 +66,7 @@ export function TopBar({
             type="button"
             className="mode-badge readonly"
             onClick={onElevate}
-            title={status?.etw_error ?? t.modeReadonly}
+            title={localizeEtwError(status?.etw_error, t)}
           >
             <span className="mode-dot" aria-hidden="true" />
             {t.modeReadonly}
@@ -102,7 +103,7 @@ export function TopBar({
 
         <select
           className="time-select tabular-nums"
-          aria-label="Time window"
+          aria-label={t.timeWindowLabel}
           value={hours}
           onChange={(e) => onHoursChange(Number(e.target.value))}
         >

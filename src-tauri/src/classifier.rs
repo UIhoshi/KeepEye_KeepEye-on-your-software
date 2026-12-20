@@ -975,7 +975,7 @@ pub fn classify_out_of_scope_access(
                 return Some(OutOfScopeMatch {
                     rule_code: "cross_app_data_access",
                     severity: "high",
-                    reason: format!("跨区访问其他软件数据目录 ({})", other_folder),
+                    reason: format!("Out-of-scope access to another app's data ({})", other_folder),
                 });
             }
         }
@@ -987,7 +987,7 @@ pub fn classify_out_of_scope_access(
             return Some(OutOfScopeMatch {
                 rule_code: "cross_app_data_access",
                 severity: "high",
-                reason: format!("跨区访问其他软件目录 ({})", other_folder),
+                reason: format!("Out-of-scope access to another app directory ({})", other_folder),
             });
         }
     }
@@ -1000,14 +1000,14 @@ pub fn classify_out_of_scope_access(
             return Some(OutOfScopeMatch {
                 rule_code: "user_personal_area_access",
                 severity: sev,
-                reason: format!("超出归属区访问个人目录 ({})", sub),
+                reason: format!("Out-of-scope access to personal folder ({})", sub),
             });
         }
         if matches!(sub, ".gitconfig" | ".npmrc" | ".env" | ".pypirc" | ".netrc" | ".docker") {
             return Some(OutOfScopeMatch {
                 rule_code: "user_personal_area_access",
                 severity: "high",
-                reason: format!("超出归属区访问用户配置凭据 ({})", sub),
+                reason: format!("Out-of-scope access to user config/credentials ({})", sub),
             });
         }
     }
@@ -1026,7 +1026,7 @@ pub fn classify_out_of_scope_access(
             return Some(OutOfScopeMatch {
                 rule_code: "out_of_scope_drive_access",
                 severity: "warn",
-                reason: format!("跨盘符访问非归属区域 ({}:\\)", (target_drive as char).to_ascii_uppercase()),
+                reason: format!("Out-of-scope cross-drive access ({}:\\)", (target_drive as char).to_ascii_uppercase()),
             });
         }
     }
@@ -1037,11 +1037,11 @@ pub fn classify_out_of_scope_access(
 pub fn validate_scope_dir(dir_path: &str) -> Result<String, String> {
     let norm = norm_win_dir(dir_path);
     if norm.len() < 4 || norm.contains('\0') || norm.contains('\r') || norm.contains('\n') {
-        return Err("目录路径非法".to_string());
+        return Err("Invalid directory path".to_string());
     }
     let bytes = norm.as_bytes();
     if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\') {
-        return Err("白名单目录必须是带盘符的绝对路径".to_string());
+        return Err("Allowed directory must be an absolute path with a drive letter".to_string());
     }
     Ok(norm)
 }
@@ -1049,20 +1049,20 @@ pub fn validate_scope_dir(dir_path: &str) -> Result<String, String> {
 pub fn classify_sensitive_path(path: &str) -> Option<String> {
     let lower = path.to_ascii_lowercase().replace('/', "\\");
     if lower.contains(r"\.ssh") {
-        return Some("SSH 密钥目录".to_string());
+        return Some("SSH key directory".to_string());
     }
     if lower.contains(r"\.aws") || lower.contains(r"\.azure") || lower.contains(r"\.kube") {
-        return Some("云端凭据目录".to_string());
+        return Some("Cloud credentials directory".to_string());
     }
     if lower.contains(r"\.gnupg") {
-        return Some("GPG 私钥目录".to_string());
+        return Some("GPG private key directory".to_string());
     }
     if lower.contains(r"\windows\credentials")
         || lower.contains(r"\microsoft\credentials")
         || lower.contains(r"\microsoft\protect")
         || lower.contains(r"\microsoft\vault")
     {
-        return Some("系统凭据保险库".to_string());
+        return Some("System credential vault".to_string());
     }
     if (lower.contains(r"\google\chrome\user data")
         || lower.contains(r"\microsoft\edge\user data")
@@ -1073,7 +1073,7 @@ pub fn classify_sensitive_path(path: &str) -> Option<String> {
             || lower.contains("key4.db")
             || lower.contains("logins.json"))
     {
-        return Some("浏览器密码或 Cookie".to_string());
+        return Some("Browser passwords or cookies".to_string());
     }
     if lower.contains(r"\system\currentcontrolset\control\sam")
         || lower.contains(r"\hklm\sam")
@@ -1081,16 +1081,16 @@ pub fn classify_sensitive_path(path: &str) -> Option<String> {
         || lower.contains(r"\registry\machine\sam")
         || lower.contains(r"\registry\machine\security")
     {
-        return Some("高敏系统注册表".to_string());
+        return Some("Sensitive system registry".to_string());
     }
     if lower.contains(r"\currentversion\run") {
-        return Some("开机自启注册表项".to_string());
+        return Some("Startup Run registry key".to_string());
     }
     if lower.contains(r"\documents\") || lower.ends_with(r"\documents") {
-        return Some("个人文档目录".to_string());
+        return Some("Personal documents folder".to_string());
     }
     if lower.contains(r"\desktop\") || lower.ends_with(r"\desktop") {
-        return Some("桌面文件目录".to_string());
+        return Some("Desktop folder".to_string());
     }
     None
 }
@@ -1098,7 +1098,7 @@ pub fn classify_sensitive_path(path: &str) -> Option<String> {
 pub fn bucket_directory(path: &str) -> (String, String) {
     let cleaned = path.trim().replace('/', "\\");
     if cleaned.is_empty() {
-        return ("未知位置".to_string(), "未知位置".to_string());
+        return ("Unknown location".to_string(), "Unknown location".to_string());
     }
 
     let lower = cleaned.to_ascii_lowercase();
@@ -1262,9 +1262,9 @@ pub fn validate_ip_addr(ip_str: &str) -> Result<String, String> {
     let trimmed = ip_str.trim();
     let ip: IpAddr = trimmed
         .parse()
-        .map_err(|_| format!("无效的 IP 地址: {}", trimmed))?;
+        .map_err(|_| format!("Invalid IP address: {}", trimmed))?;
     if ip.is_unspecified() {
-        return Err("不允许屏蔽未指定地址 (0.0.0.0 / ::)".to_string());
+        return Err("Refused to block unspecified address (0.0.0.0 / ::)".to_string());
     }
     Ok(ip.to_string())
 }
@@ -1272,21 +1272,21 @@ pub fn validate_ip_addr(ip_str: &str) -> Result<String, String> {
 pub fn validate_exe_path(exe_path: &str) -> Result<String, String> {
     let trimmed = exe_path.trim().trim_matches('"');
     if trimmed.is_empty() {
-        return Err("程序路径为空，无法创建规则".to_string());
+        return Err("Program path is empty; cannot create firewall rule".to_string());
     }
     if trimmed.contains('\0')
         || trimmed.contains('\r')
         || trimmed.contains('\n')
         || trimmed.contains('"')
     {
-        return Err("程序路径包含非法字符".to_string());
+        return Err("Program path contains invalid characters".to_string());
     }
     let p = Path::new(trimmed);
     if !p.is_absolute() {
-        return Err("程序路径必须是绝对路径".to_string());
+        return Err("Program path must be an absolute path".to_string());
     }
     if !trimmed.to_ascii_lowercase().ends_with(".exe") {
-        return Err("仅支持对 .exe 可执行文件配置防火墙规则".to_string());
+        return Err("Firewall rules can only be applied to .exe executables".to_string());
     }
     let file_name = p
         .file_name()
@@ -1294,7 +1294,7 @@ pub fn validate_exe_path(exe_path: &str) -> Result<String, String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     if is_critical_protected_process(1000, &file_name) {
-        return Err(format!("为防止系统断网或异常，已拒绝屏蔽核心进程: {}", file_name));
+        return Err(format!("Refused to block protected system process: {}", file_name));
     }
     Ok(trimmed.to_string())
 }
@@ -1308,7 +1308,7 @@ pub fn validate_task_name(name: &str) -> Result<String, String> {
         || trimmed.contains('\n')
         || trimmed.contains('"')
     {
-        return Err("计划任务名称非法".to_string());
+        return Err("Invalid scheduled task name".to_string());
     }
     Ok(trimmed.to_string())
 }

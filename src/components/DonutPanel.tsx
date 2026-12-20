@@ -52,7 +52,7 @@ export function DonutPanel({ breakdown, outboundIps, hours }: DonutPanelProps) {
     }));
     const restCount = outboundIps.slice(4).reduce((s, i) => s + i.count, 0);
     if (restCount > 0) {
-      top.push({ label: "其他目标", value: restCount, color: "#8B93A1" });
+      top.push({ label: t.otherTargets, value: restCount, color: "#8B93A1" });
     }
     const sum = top.reduce((s, r) => s + r.value, 0);
     return {
@@ -62,7 +62,7 @@ export function DonutPanel({ breakdown, outboundIps, hours }: DonutPanelProps) {
         pct: sum > 0 ? Math.round((r.value / sum) * 100) : 0,
       })) as Slice[],
     };
-  }, [mode, breakdown, outboundIps]);
+  }, [mode, breakdown, outboundIps, t]);
 
   const radius = 68;
   const stroke = 20;
@@ -71,7 +71,7 @@ export function DonutPanel({ breakdown, outboundIps, hours }: DonutPanelProps) {
   let offset = 0;
 
   return (
-    <section className="panel" aria-label="操作与外联分布环形图">
+    <section className="panel" aria-label={t.donutTitle}>
       <div className="panel-header">
         <h2 className="panel-title">{t.donutTitle}</h2>
         <LivingTabs
@@ -88,7 +88,7 @@ export function DonutPanel({ breakdown, outboundIps, hours }: DonutPanelProps) {
 
       {total === 0 ? (
         <div className="empty-state">
-          <span>{mode === "ops" ? "暂无行为统计" : "暂无外联通信记录"}</span>
+          <span>{mode === "ops" ? t.noActivityStats : t.noOutboundRecords}</span>
         </div>
       ) : (
         <div className="donut-layout">
@@ -98,7 +98,7 @@ export function DonutPanel({ breakdown, outboundIps, hours }: DonutPanelProps) {
               height="176"
               viewBox="0 0 176 176"
               role="img"
-              aria-label={`事件分布环形图，总计 ${formatCount(total)}`}
+              aria-label={t.donutSummaryAria.replace("{total}", formatCount(total))}
             >
               <circle
                 cx="88"
@@ -140,11 +140,11 @@ export function DonutPanel({ breakdown, outboundIps, hours }: DonutPanelProps) {
               <span className="donut-total">
                 <NumberTicker value={total} />
               </span>
-              <span className="donut-sub">{timeWindowLabel(hours)}</span>
+              <span className="donut-sub">{timeWindowLabel(hours, t)}</span>
             </div>
           </div>
 
-          <div className="donut-legend" aria-label="分布图例">
+          <div className="donut-legend" aria-label={t.donutLegendAria}>
             {slices.map((s) => (
               <div key={s.label} className="donut-legend-row">
                 <span className="donut-legend-label" title={s.label}>

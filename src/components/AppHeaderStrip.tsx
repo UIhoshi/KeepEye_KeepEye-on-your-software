@@ -1,6 +1,7 @@
 import { Star } from "lucide-react";
 import { useI18n } from "../i18n";
 import { glyphColorFor, glyphInitial, splitExePath } from "../lib/format";
+import { localizeIntegrityLevel } from "../lib/localizeBackend";
 import type { AppDetail } from "../types";
 import { SwitchControl } from "./Controls";
 
@@ -19,15 +20,15 @@ export function AppHeaderStrip({
 }: AppHeaderStripProps) {
   const { t } = useI18n();
   const { summary, permissions } = detail;
-  const { head, tail } = splitExePath(summary.exe_path);
-  const pidLabel = summary.pids.length > 0 ? `PID ${summary.pids[0]}` : "未运行";
+  const { head, tail } = splitExePath(summary.exe_path, t.unknownPath);
+  const pidLabel = summary.pids.length > 0 ? `PID ${summary.pids[0]}` : t.notRunning;
   const compCount = summary.components?.length ?? 0;
   const compTooltip = (summary.components ?? [])
     .map((p) => p.split("\\").pop() ?? p)
-    .join("、");
+    .join(", ");
 
   return (
-    <section className="panel app-header" aria-label="当前选中软件信息">
+    <section className="panel app-header" aria-label={t.selectedAppInfo}>
       <div className="app-header-left">
         <span
           className="app-glyph lg"
@@ -70,7 +71,7 @@ export function AppHeaderStrip({
             )}
             <span aria-hidden="true">·</span>
             <span style={{ flexShrink: 0, color: permissions.is_elevated ? "var(--warning)" : "var(--ink-muted)" }}>
-              {permissions.integrity_level}
+              {localizeIntegrityLevel(permissions.integrity_level, t)}
             </span>
           </div>
         </div>

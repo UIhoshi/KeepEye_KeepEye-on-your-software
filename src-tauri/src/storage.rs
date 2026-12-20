@@ -57,7 +57,7 @@ impl Store {
             .unwrap_or_else(|| PathBuf::from("."));
         let dir = base.join("KeepEye");
         let new_db = dir.join("keepeye.db");
-        std::fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {}", e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create data directory: {}", e))?;
 
         // Seamlessly migrate legacy QuietLens database if KeepEye DB does not yet exist
         if !new_db.exists() {
@@ -80,7 +80,7 @@ impl Store {
 
     pub fn open_at<P: AsRef<Path>>(path: P) -> Result<Self, String> {
         let db_path = path.as_ref().to_path_buf();
-        let conn = Connection::open(&db_path).map_err(|e| format!("打开 SQLite 失败: {}", e))?;
+        let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open SQLite database: {}", e))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA busy_timeout = 5000;
@@ -99,7 +99,7 @@ impl Store {
                  is_system INTEGER NOT NULL DEFAULT 0,
                  pinned INTEGER NOT NULL DEFAULT 0,
                  is_elevated INTEGER NOT NULL DEFAULT 0,
-                 integrity_level TEXT NOT NULL DEFAULT '标准权限',
+                 integrity_level TEXT NOT NULL DEFAULT 'Standard',
                  last_seen INTEGER NOT NULL
              );
 
@@ -193,7 +193,7 @@ impl Store {
                  PRIMARY KEY (app_key, dir_prefix)
              );",
         )
-        .map_err(|e| format!("初始化数据库结构失败: {}", e))?;
+        .map_err(|e| format!("Failed to initialize database schema: {}", e))?;
 
         // Safe non-destructive upgrade path for existing databases
         for sql in [
@@ -224,13 +224,13 @@ impl Store {
                  DELETE FROM recent_events;
                  DELETE FROM apps;",
             )
-            .map_err(|e| format!("升级数据库至 v2 失败: {}", e))?;
+            .map_err(|e| format!("Failed to migrate database to v2: {}", e))?;
             conn.execute(
                 "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![CURRENT_SCHEMA_VERSION],
             )
-            .map_err(|e| format!("写入数据库版本失败: {}", e))?;
+            .map_err(|e| format!("Failed to write database schema version: {}", e))?;
         }
 
         Ok(Self {
@@ -248,7 +248,7 @@ impl Store {
     pub fn flush_batch(&self, batch: &TelemetryBatch) -> Result<(), String> {
         let now = Utc::now().timestamp();
         let hour = (now / 3600) * 3600;
-        let mut conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mut conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
         for (key, name, exe, components, is_sys, elevated, integrity, last_seen) in &batch.apps {
@@ -465,7 +465,7 @@ impl Store {
     pub fn prune_older_than_7d(&self) -> Result<(), String> {
         let cutoff = Utc::now().timestamp() - RETENTION_SECS;
         let cutoff_ms = cutoff * 1000;
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.execute("DELETE FROM path_agg_hourly WHERE hour_bucket < ?1", params![cutoff])
             .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM net_agg_hourly WHERE hour_bucket < ?1", params![cutoff])
@@ -480,7 +480,7 @@ impl Store {
     }
 
     pub fn clear_monitoring_history(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.execute_batch(
             "DELETE FROM path_agg_hourly;
              DELETE FROM net_agg_hourly;
@@ -499,7 +499,7 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<PermissionInvocation>, String> {
         let cutoff_ms = (Utc::now().timestamp() - hours.max(1) * 3600) * 1000;
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, app_key, exe_path, category, permission_name, target, started_at_ms, ended_at_ms, duration_ms, status, severity, detail
@@ -531,7 +531,7 @@ impl Store {
     }
 
     pub fn get_app_allowed_scopes(&self, app_key: &str) -> Result<Vec<String>, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         let mut stmt = conn
             .prepare("SELECT dir_prefix FROM app_allowed_scopes WHERE app_key = ?1 ORDER BY dir_prefix ASC")
             .map_err(|e| e.to_string())?;
@@ -559,7 +559,7 @@ impl Store {
         let valid = validate_scope_dir(dir_prefix)?;
         let now = Utc::now().timestamp();
         {
-            let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+            let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
             conn.execute(
                 "INSERT INTO app_allowed_scopes (app_key, dir_prefix, created_at)
                  VALUES (?1, ?2, ?3)
@@ -590,7 +590,7 @@ impl Store {
 
     pub fn remove_app_allowed_scope(&self, app_key: &str, dir_prefix: &str) -> Result<Vec<String>, String> {
         {
-            let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+            let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
             conn.execute(
                 "DELETE FROM app_allowed_scopes WHERE app_key = ?1 AND dir_prefix = ?2",
                 params![app_key, dir_prefix],
@@ -611,7 +611,7 @@ impl Store {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -623,7 +623,7 @@ impl Store {
 
     pub fn get_anomalies(&self, app_key: &str, hours: i64) -> Result<Vec<BoundaryAnomaly>, String> {
         let cutoff = Utc::now().timestamp() - hours.max(1) * 3600;
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         let mut stmt = conn
             .prepare(
                 "SELECT rule_code, severity, sample_target, hit_count, first_seen, last_seen
@@ -648,7 +648,7 @@ impl Store {
     }
 
     pub fn set_app_pinned(&self, app_key: &str, pinned: bool) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.execute(
             "UPDATE apps SET pinned = ?2 WHERE app_key = ?1",
             params![app_key, pinned as i32],
@@ -665,7 +665,7 @@ impl Store {
         suspended_apps: &HashSet<String>,
     ) -> Result<Vec<AppSummary>, String> {
         let cutoff = Utc::now().timestamp() - hours.max(1) * 3600;
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
 
         let mut blocked_apps = HashSet::new();
         {
@@ -793,7 +793,7 @@ impl Store {
     }
 
     pub fn get_app_row(&self, app_key: &str) -> Result<Option<AppDbRow>, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.query_row(
             "SELECT name, exe_path, components_json, is_system, pinned, is_elevated, integrity_level, last_seen
              FROM apps WHERE app_key = ?1",
@@ -819,7 +819,7 @@ impl Store {
 
     pub fn get_path_buckets(&self, app_key: &str, hours: i64) -> Result<(Vec<PathBucket>, OperationBreakdown), String> {
         let cutoff = Utc::now().timestamp() - hours.max(1) * 3600;
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
 
         let mut stmt = conn
             .prepare(
@@ -898,7 +898,7 @@ impl Store {
         active_ips: &HashSet<(String, u16, String)>,
     ) -> Result<Vec<OutboundIpEntry>, String> {
         let cutoff = Utc::now().timestamp() - hours.max(1) * 3600;
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
 
         let mut blocked_ips = HashSet::new();
         {
@@ -950,7 +950,7 @@ impl Store {
 
     pub fn get_recent_events(&self, app_key: &str, hours: i64, limit: i64) -> Result<Vec<TimelineEvent>, String> {
         let cutoff = Utc::now().timestamp() - hours.max(1) * 3600;
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, ts, ts_ms, pid, exe_path, op_type, target, detail, is_sensitive, rule_code
@@ -982,7 +982,7 @@ impl Store {
     }
 
     pub fn upsert_audit_rule(&self, rule: &AuditRule) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.execute(
             "INSERT INTO audit_rules (id, app_key, app_name, exe_path, rule_type, target, rule_name, original_value, active, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -1008,14 +1008,14 @@ impl Store {
     }
 
     pub fn mark_audit_rule_inactive(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.execute("UPDATE audit_rules SET active = 0 WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn get_audit_rule(&self, id: &str) -> Result<Option<AuditRule>, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         conn.query_row(
             "SELECT id, app_key, app_name, exe_path, rule_type, target, rule_name, original_value, active, created_at
              FROM audit_rules WHERE id = ?1",
@@ -1040,7 +1040,7 @@ impl Store {
     }
 
     pub fn list_audit_rules(&self, active_only: bool) -> Result<Vec<AuditRule>, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         let sql = if active_only {
             "SELECT id, app_key, app_name, exe_path, rule_type, target, rule_name, original_value, active, created_at
              FROM audit_rules WHERE active = 1 ORDER BY created_at DESC"
@@ -1096,7 +1096,7 @@ impl Store {
     }
 
     pub fn list_active_rules_for_app_type(&self, app_key: &str, rule_type: &str) -> Result<Vec<AuditRule>, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, app_key, app_name, exe_path, rule_type, target, rule_name, original_value, active, created_at
@@ -1152,7 +1152,7 @@ mod tests {
                 ],
                 false,
                 false,
-                "标准权限".into(),
+                "Standard".into(),
                 now,
             )],
             path_aggs: vec![(
@@ -1162,7 +1162,7 @@ mod tests {
                 2,
                 0,
                 4096,
-                Some("跨区访问".into()),
+                Some("Cross-app access".into()),
             )],
             net_aggs: vec![(
                 "wechat_key".into(),
@@ -1180,7 +1180,7 @@ mod tests {
                 r"C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
                 "file_read".into(),
                 r"C:\Users\Alice\.ssh\config".into(),
-                "读取".into(),
+                "Read".into(),
                 true,
                 Some("credential_access".into()),
             )],
@@ -1196,13 +1196,13 @@ mod tests {
                 r"C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
                 "privacy".into(),
                 "webcam".into(),
-                "摄像头".into(),
+                "Camera".into(),
                 now_ms - 5000,
                 None,
                 None,
                 "active".into(),
                 "warn".into(),
-                "正在调用摄像头".into(),
+                "Using Camera".into(),
             )],
         };
         store.flush_batch(&batch).unwrap();
@@ -1215,13 +1215,13 @@ mod tests {
                 r"C:\Program Files\Tencent\WeChat\WeChat.exe".into(),
                 "privacy".into(),
                 "webcam".into(),
-                "摄像头".into(),
+                "Camera".into(),
                 now_ms - 5000,
                 Some(now_ms),
                 Some(5000),
                 "completed".into(),
                 "warn".into(),
-                "调用结束".into(),
+                "Ended".into(),
             )],
             ..Default::default()
         };

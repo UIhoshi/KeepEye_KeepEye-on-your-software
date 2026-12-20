@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { useI18n } from "../i18n";
+import { localizeIntegrityLevel } from "../lib/localizeBackend";
 import type { AppDetail } from "../types";
 import { SwitchControl } from "./Controls";
 
@@ -43,7 +44,7 @@ export function PermissionsPanel({
   };
 
   return (
-    <section className="panel" aria-label="权限盘点与一键禁用">
+    <section className="panel" aria-label={t.permTitle}>
       <div className="panel-header">
         <h2 className="panel-title">{t.permTitle}</h2>
         <button
@@ -60,7 +61,7 @@ export function PermissionsPanel({
           <div>
             <div className="perm-title">{t.permNetwork}</div>
             <div className="perm-sub">
-              {permissions.net_blocked ? t.blocked : "Firewall"}
+              {permissions.net_blocked ? t.blocked : t.firewallReady}
             </div>
           </div>
           <SwitchControl
@@ -78,7 +79,7 @@ export function PermissionsPanel({
               {permissions.startup_entries.length === 0
                 ? "0"
                 : disabledStartupCount > 0
-                  ? `${disabledStartupCount} disabled`
+                  ? t.disabledCount.replace("{n}", String(disabledStartupCount))
                   : `${permissions.startup_entries.length}`}
             </div>
           </div>
@@ -111,9 +112,9 @@ export function PermissionsPanel({
           <div>
             <div className="perm-title">{t.permToken}</div>
             <div className="perm-sub">
-              {permissions.integrity_level}
+              {localizeIntegrityLevel(permissions.integrity_level, t)}
               {permissions.privileges.length > 0
-                ? ` · ${permissions.privileges.length} privs`
+                ? ` · ${t.privsCount.replace("{n}", String(permissions.privileges.length))}`
                 : ""}
             </div>
           </div>

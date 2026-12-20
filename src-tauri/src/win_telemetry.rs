@@ -82,7 +82,7 @@ pub fn is_current_process_elevated() -> bool {
 
 #[cfg(windows)]
 pub fn relaunch_as_admin() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {}", e))?;
+    let exe = std::env::current_exe().map_err(|e| format!("Failed to locate current executable: {}", e))?;
     let exe_w: Vec<u16> = exe.to_string_lossy().encode_utf16().chain(Some(0)).collect();
     let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
     unsafe {
@@ -95,7 +95,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
             SW_SHOWNORMAL,
         );
         if (res.0 as isize) <= 32 {
-            return Err("已取消或未能请求管理员权限 (UAC)".to_string());
+            return Err("UAC elevation was cancelled or denied".to_string());
         }
     }
     Ok(())
@@ -103,7 +103,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn relaunch_as_admin() -> Result<(), String> {
-    Err("仅支持 Windows 平台提权".to_string())
+    Err("Elevation is only supported on Windows".to_string())
 }
 
 #[cfg(windows)]
@@ -318,7 +318,7 @@ pub fn snapshot_processes() -> Vec<ProcessInfo> {
                     pid,
                     parent_pid: entry.th32ParentProcessID,
                     name,
-                    integrity_level: "标准权限".to_string(),
+                    integrity_level: "Standard".to_string(),
                     ..Default::default()
                 };
 
@@ -408,16 +408,16 @@ unsafe fn inspect_process_token(proc_h: HANDLE, info: &mut ProcessInfo) {
                 let rid_ptr = sid_ptr.add(8 + (sub_count - 1) * 4) as *const u32;
                 let rid = *rid_ptr;
                 info.integrity_level = match rid {
-                    0..=0x0FFF => "不可信".to_string(),
-                    0x1000..=0x1FFF => "低完整性".to_string(),
-                    0x2000..=0x2FFF => "标准权限".to_string(),
-                    0x3000..=0x3FFF => "管理员权限".to_string(),
-                    _ => "系统级权限".to_string(),
+                    0..=0x0FFF => "Untrusted".to_string(),
+                    0x1000..=0x1FFF => "Low".to_string(),
+                    0x2000..=0x2FFF => "Standard".to_string(),
+                    0x3000..=0x3FFF => "Admin".to_string(),
+                    _ => "System".to_string(),
                 };
             }
         }
     } else if info.is_elevated {
-        info.integrity_level = "管理员权限".to_string();
+        info.integrity_level = "Admin".to_string();
     }
 
     let mut priv_size = 0u32;

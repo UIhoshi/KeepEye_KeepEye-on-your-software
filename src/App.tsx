@@ -14,6 +14,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { TopBar } from "./components/TopBar";
 import { TreemapPanel } from "./components/TreemapPanel";
 import { I18nProvider, useI18n, type LangCode } from "./i18n";
+import { localizeBackendError } from "./lib/localizeBackend";
 import { api, isTauriRuntime } from "./lib/tauriApi";
 import type {
   AppDetail,
@@ -77,13 +78,17 @@ function KeepEyeShell() {
   );
   const [toasts, setToasts] = useState<Toast[]>([]);
 
-  const pushToast = useCallback((text: string, isError = false) => {
-    const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev.slice(-2), { id, text, isError }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3200);
-  }, []);
+  const pushToast = useCallback(
+    (text: string, isError = false) => {
+      const id = Date.now() + Math.random();
+      const display = isError ? localizeBackendError(text, t) : text;
+      setToasts((prev) => [...prev.slice(-2), { id, text: display, isError }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 3200);
+    },
+    [t]
+  );
 
   const refreshAll = useCallback(async () => {
     try {
@@ -148,6 +153,11 @@ function KeepEyeShell() {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
+
+  // Sync native system tray menu labels with active language
+  useEffect(() => {
+    void api.setTrayLabels(t.trayShow, t.trayTogglePause, t.trayQuit).catch(() => {});
+  }, [t.trayShow, t.trayTogglePause, t.trayQuit]);
 
   // Listen to native close request when close_behavior === "ask"
   useEffect(() => {
@@ -545,7 +555,7 @@ function KeepEyeShell() {
                                 <button
                                   type="button"
                                   className="scope-chip-remove"
-                                  aria-label={`Remove ${root}`}
+                                  aria-label={`${t.removeLabel} ${root}`}
                                   onClick={() => void handleRemoveAllowedScope(root)}
                                 >
                                   ×

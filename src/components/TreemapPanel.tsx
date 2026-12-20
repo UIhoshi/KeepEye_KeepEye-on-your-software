@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { formatBytes, formatCount } from "../lib/format";
+import {
+  localizeBackendDetail,
+  localizeSensitiveReason,
+  localizeShortLabel,
+} from "../lib/localizeBackend";
 import type { PathBucket } from "../types";
 
 interface RectItem {
@@ -114,7 +119,7 @@ export function TreemapPanel({
   const totalAll = buckets.reduce((s, b) => s + b.total_count, 0) || 1;
 
   return (
-    <section className="panel" aria-label="高频读取位置区块图">
+    <section className="panel" aria-label={t.treemapTitle}>
       <div className="panel-header">
         <h2 className="panel-title">{t.treemapTitle}</h2>
         <button
@@ -129,24 +134,24 @@ export function TreemapPanel({
 
       {buckets.length === 0 ? (
         <div className="empty-state">
-          <span>暂无路径读写聚合记录</span>
-          <span>提权开启 ETW 后将自动捕获文件与注册表访问路径</span>
+          <span>{t.noPathRecords}</span>
+          <span>{t.noPathRecordsHint}</span>
         </div>
       ) : tableMode ? (
         <div
           tabIndex={0}
           role="region"
-          aria-label="高频读取位置数据表"
+          aria-label={t.treemapTableAria}
           className="table-wrapper"
         >
           <table className="ql-table">
             <thead>
               <tr>
-                <th style={{ width: "44%" }}>目录路径</th>
-                <th className="col-num" style={{ width: "16%" }}>读取</th>
-                <th className="col-num" style={{ width: "14%" }}>写入</th>
-                <th className="col-num" style={{ width: "12%" }}>占比</th>
-                <th className="col-num" style={{ width: "14%" }}>提示</th>
+                <th style={{ width: "44%" }}>{t.colDirPath}</th>
+                <th className="col-num" style={{ width: "16%" }}>{t.colRead}</th>
+                <th className="col-num" style={{ width: "14%" }}>{t.colWrite}</th>
+                <th className="col-num" style={{ width: "12%" }}>{t.colShare}</th>
+                <th className="col-num" style={{ width: "14%" }}>{t.colHint}</th>
               </tr>
             </thead>
             <tbody>
@@ -159,7 +164,10 @@ export function TreemapPanel({
                   <td className="col-num">
                     {b.is_out_of_scope ? (
                       <div style={{ display: "inline-flex", alignItems: "center", gap: 6, justifyContent: "flex-end" }}>
-                        <span className="sensitive-tag" title={b.out_of_scope_reason ?? ""}>
+                        <span
+                          className="sensitive-tag"
+                          title={b.out_of_scope_reason ? localizeBackendDetail(b.out_of_scope_reason, t) : ""}
+                        >
                           {t.outOfScopeTag}
                         </span>
                         {onAddAllowedScope && (
@@ -174,9 +182,11 @@ export function TreemapPanel({
                         )}
                       </div>
                     ) : b.is_sensitive ? (
-                      <span className="sensitive-tag">{b.sensitive_reason ?? "敏感"}</span>
+                      <span className="sensitive-tag">
+                        {b.sensitive_reason ? localizeSensitiveReason(b.sensitive_reason, t) : t.sensitiveTag}
+                      </span>
                     ) : (
-                      <span style={{ color: "var(--ink-muted)" }}>常规</span>
+                      <span style={{ color: "var(--ink-muted)" }}>{t.normalTag}</span>
                     )}
                   </td>
                 </tr>
@@ -191,23 +201,30 @@ export function TreemapPanel({
             className="treemap-svg"
             style={{ height: svgH }}
             role="img"
-            aria-label={`高频读取位置区块图，共 ${buckets.length} 个目录`}
+            aria-label={t.treemapChartAria.replace("{n}", String(buckets.length))}
           >
             {rects.map((item) => {
               const { bucket, x, y, w, h, pct, color } = item;
               const isSens = bucket.is_sensitive || bucket.is_out_of_scope;
+              const label = localizeShortLabel(bucket.short_label, t);
               const fill = isSens ? "var(--blocked-tint)" : color;
               const stroke = isSens ? "var(--blocked)" : "transparent";
               const textColor = isSens ? "var(--blocked)" : "#FFFFFF";
               const canShowLabel = w >= 66 && h >= 42;
               const canShowPct = w >= 36 && h >= 32;
+              const tileAria =
+                t.treemapTileAria
+                  .replace("{label}", label)
+                  .replace("{pct}", String(pct))
+                  .replace("{count}", String(bucket.total_count)) +
+                (isSens ? t.treemapTileSensitiveSuffix : "");
               return (
                 <g
                   key={bucket.dir_path}
                   className="treemap-tile"
                   tabIndex={0}
                   role="button"
-                  aria-label={`${bucket.short_label}，${pct}%，共 ${bucket.total_count} 次${isSens ? "，敏感目录" : ""}`}
+                  aria-label={tileAria}
                   onMouseEnter={() => setHovered(bucket)}
                   onMouseLeave={() => setHovered(null)}
                   onFocus={() => setHovered(bucket)}
@@ -239,9 +256,9 @@ export function TreemapPanel({
                       fontSize="13.5"
                       fontWeight={isSens ? "600" : "500"}
                     >
-                      {bucket.short_label.length > Math.floor((w - 20) / 8.5)
-                        ? `${bucket.short_label.slice(0, Math.max(4, Math.floor((w - 26) / 8.5)))}…`
-                        : bucket.short_label}
+                      {label.length > Math.floor((w - 20) / 8.5)
+                        ? `${label.slice(0, Math.max(4, Math.floor((w - 26) / 8.5)))}…`
+                        : label}
                     </text>
                   )}
                   {canShowPct && (
@@ -265,7 +282,7 @@ export function TreemapPanel({
                       fontSize="13"
                       fontWeight="500"
                     >
-                      {bucket.short_label.slice(0, 4)}
+                      {label.slice(0, 4)}
                     </text>
                   )}
                 </g>
@@ -274,7 +291,7 @@ export function TreemapPanel({
           </svg>
           <div className="treemap-tooltip mono tabular-nums" aria-live="polite">
             {hovered
-              ? `${hovered.dir_path} · ${formatCount(hovered.total_count)} (${formatBytes(hovered.bytes)})${hovered.is_out_of_scope ? ` · ⚠ ${hovered.out_of_scope_reason ?? t.outOfScopeTag}` : hovered.is_sensitive ? ` · ⚠ ${hovered.sensitive_reason ?? ""}` : ""}`
+              ? `${hovered.dir_path} · ${formatCount(hovered.total_count)} (${formatBytes(hovered.bytes)})${hovered.is_out_of_scope ? ` · ⚠ ${hovered.out_of_scope_reason ? localizeBackendDetail(hovered.out_of_scope_reason, t) : t.outOfScopeTag}` : hovered.is_sensitive ? ` · ⚠ ${hovered.sensitive_reason ? localizeSensitiveReason(hovered.sensitive_reason, t) : ""}` : ""}`
               : isEtwActive
                 ? t.treemapHintEtw
                 : t.treemapHintBasic}

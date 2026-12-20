@@ -1,3 +1,5 @@
+import type { Messages } from "../i18n";
+
 export function formatCount(n: number): string {
   return n.toLocaleString("en-US");
 }
@@ -13,12 +15,8 @@ export function formatBytes(bytes: number): string {
 export function formatTimeShort(ts: number): string {
   if (!ts) return "—";
   const d = new Date(ts * 1000);
-  return d.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function formatTimePrecise(tsMs: number): string {
@@ -44,8 +42,11 @@ export function dirOfPath(fullPath: string): string {
   return cleaned;
 }
 
-export function splitExePath(fullPath: string): { head: string; tail: string } {
-  if (!fullPath) return { head: "路径未知", tail: "" };
+export function splitExePath(
+  fullPath: string,
+  unknownLabel = "Unknown path"
+): { head: string; tail: string } {
+  if (!fullPath) return { head: unknownLabel, tail: "" };
   const idx = fullPath.toLowerCase().lastIndexOf(".exe");
   if (idx > 0 && idx + 4 === fullPath.length) {
     return { head: fullPath.slice(0, idx), tail: fullPath.slice(idx) };
@@ -76,43 +77,28 @@ export function glyphInitial(name: string): string {
   return clean.slice(0, 1).toUpperCase() || "?";
 }
 
-export function timeWindowLabel(hours: number): string {
-  if (hours === 1) return "近 1 小时";
-  if (hours === 168) return "近 7 天";
-  return "近 24 小时";
+export function timeWindowLabel(hours: number, t: Messages): string {
+  if (hours === 1) return t.window1h;
+  if (hours === 168) return t.window7d;
+  return t.window24h;
 }
 
-export function ruleTypeLabel(ruleType: string): string {
-  switch (ruleType) {
-    case "firewall_app":
-      return "整程序禁网";
-    case "firewall_ip":
-      return "单 IP 屏蔽";
-    case "startup_reg":
-      return "自启注册表";
-    case "startup_folder":
-      return "启动文件夹";
-    case "scheduled_task":
-      return "计划任务";
-    case "privacy_cap":
-      return "隐私权限";
-    default:
-      return ruleType;
-  }
+export function ruleTypeLabel(ruleType: string, t: Messages): string {
+  return t.ruleTypes[ruleType] ?? ruleType;
 }
 
-export function opTypeLabel(opType: string): string {
+export function opTypeLabel(opType: string, t: Messages): string {
   switch (opType) {
     case "file_read":
-      return "文件读取";
+      return t.fileRead;
     case "file_write":
-      return "文件写入";
+      return t.fileWrite;
     case "registry":
-      return "注册表";
+      return t.registry;
     case "network":
-      return "外联通信";
+      return t.network;
     case "process":
-      return "子进程";
+      return t.process;
     default:
       return opType;
   }

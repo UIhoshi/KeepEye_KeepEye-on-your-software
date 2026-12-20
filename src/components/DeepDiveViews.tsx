@@ -7,6 +7,14 @@ import {
   formatTimePrecise,
   opTypeLabel,
 } from "../lib/format";
+import {
+  localizeBackendDetail,
+  localizeCategory,
+  localizeIntegrityLevel,
+  localizeNetWarning,
+  localizePermissionName,
+  localizePrivacyCap,
+} from "../lib/localizeBackend";
 import type {
   AppDetail,
   PermissionInvocation,
@@ -43,9 +51,11 @@ export function EventsView({ detail, onAddAllowedScope }: EventsViewProps) {
     if (filter === "network" && ev.op_type !== "network") return false;
     if (filter === "process" && ev.op_type !== "process") return false;
     if (q) {
+      const locDetail = localizeBackendDetail(ev.detail, t).toLowerCase();
       return (
         ev.target.toLowerCase().includes(q) ||
         ev.detail.toLowerCase().includes(q) ||
+        locDetail.includes(q) ||
         (ev.rule_code?.toLowerCase().includes(q) ?? false) ||
         (ev.exe_path?.toLowerCase().includes(q) ?? false)
       );
@@ -111,32 +121,34 @@ export function EventsView({ detail, onAddAllowedScope }: EventsViewProps) {
           <table className="ql-table">
             <thead>
               <tr>
-                <th style={{ width: "21%" }}>Time (ms)</th>
-                <th style={{ width: "11%" }}>Type</th>
-                <th style={{ width: "37%" }}>Target</th>
-                <th style={{ width: "8%" }}>PID</th>
-                <th style={{ width: "15%" }}>Detail</th>
+                <th style={{ width: "21%" }}>{t.colTimeMs}</th>
+                <th style={{ width: "11%" }}>{t.colType}</th>
+                <th style={{ width: "37%" }}>{t.colTarget}</th>
+                <th style={{ width: "8%" }}>{t.colPid}</th>
+                <th style={{ width: "15%" }}>{t.colDetail}</th>
                 <th className="col-action" style={{ width: "8%" }}>{t.viewDetail}</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((ev) => (
+              {rows.map((ev) => {
+                const detailText = localizeBackendDetail(ev.detail, t);
+                return (
                 <tr key={ev.id}>
                   <td className="tabular-nums mono" title={formatTimePrecise(ev.ts_ms || ev.ts * 1000)}>
                     {formatTimePrecise(ev.ts_ms || ev.ts * 1000)}
                   </td>
                   <td>
                     <span className={ev.is_sensitive ? "sensitive-tag" : ""}>
-                      {opTypeLabel(ev.op_type)}
+                      {opTypeLabel(ev.op_type, t)}
                     </span>
                   </td>
                   <td className="mono" title={ev.target}>{ev.target}</td>
                   <td className="tabular-nums">{ev.pid}</td>
                   <td
-                    title={ev.detail}
+                    title={detailText}
                     style={{ color: ev.is_sensitive ? "var(--blocked)" : "var(--ink-secondary)" }}
                   >
-                    {ev.detail}
+                    {detailText}
                   </td>
                   <td className="col-action">
                     <button
@@ -149,7 +161,8 @@ export function EventsView({ detail, onAddAllowedScope }: EventsViewProps) {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -175,43 +188,43 @@ export function EventsView({ detail, onAddAllowedScope }: EventsViewProps) {
         {selectedEvent && (
           <div className="dialog-body detail-kv-list">
             <div className="detail-kv">
-              <span className="detail-k">Time</span>
+              <span className="detail-k">{t.fieldTime}</span>
               <span className="detail-v mono tabular-nums">
                 {formatTimePrecise(selectedEvent.ts_ms || selectedEvent.ts * 1000)}
               </span>
             </div>
             <div className="detail-kv">
-              <span className="detail-k">Type</span>
-              <span className="detail-v">{opTypeLabel(selectedEvent.op_type)}</span>
+              <span className="detail-k">{t.fieldType}</span>
+              <span className="detail-v">{opTypeLabel(selectedEvent.op_type, t)}</span>
             </div>
             <div className="detail-kv">
-              <span className="detail-k">PID</span>
+              <span className="detail-k">{t.colPid}</span>
               <span className="detail-v tabular-nums">{selectedEvent.pid}</span>
             </div>
             <div className="detail-kv">
-              <span className="detail-k">Component</span>
+              <span className="detail-k">{t.fieldComponent}</span>
               <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
                 {selectedEvent.exe_path || detail.summary.exe_path || "—"}
               </span>
             </div>
             <div className="detail-kv">
-              <span className="detail-k">Target</span>
+              <span className="detail-k">{t.fieldTarget}</span>
               <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
                 {selectedEvent.target}
               </span>
             </div>
             <div className="detail-kv">
-              <span className="detail-k">Detail</span>
+              <span className="detail-k">{t.fieldDetail}</span>
               <span
                 className="detail-v"
                 style={{ color: selectedEvent.is_sensitive ? "var(--blocked)" : "var(--ink-primary)" }}
               >
-                {selectedEvent.detail}
+                {localizeBackendDetail(selectedEvent.detail, t)}
               </span>
             </div>
             {selectedEvent.rule_code && (
               <div className="detail-kv">
-                <span className="detail-k">Rule</span>
+                <span className="detail-k">{t.fieldRule}</span>
                 <span className="detail-v sensitive-tag">
                   {t.ruleLabels[selectedEvent.rule_code] ?? selectedEvent.rule_code}
                 </span>
@@ -280,7 +293,7 @@ export function PermissionsDeepView({
             </div>
             {permissions.net_warnings.map((w, i) => (
               <div key={i} style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-                · {w}
+                · {localizeNetWarning(w, t)}
               </div>
             ))}
           </div>
@@ -323,7 +336,7 @@ export function PermissionsDeepView({
             <div>
               <div className="perm-title">{t.permToken}</div>
               <div className="perm-sub">
-                {permissions.integrity_level}
+                {localizeIntegrityLevel(permissions.integrity_level, t)}
                 {permissions.privileges.length > 0
                   ? ` · ${permissions.privileges.join(", ")}`
                   : ""}
@@ -332,7 +345,7 @@ export function PermissionsDeepView({
             {permissions.is_elevated && (
               <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--warning)", fontSize: 13 }}>
                 <ShieldAlert size={15} aria-hidden="true" />
-                Admin
+                {t.adminBadge}
               </span>
             )}
           </div>
@@ -417,11 +430,13 @@ export function PermissionsDeepView({
         </div>
 
         <div className="perm-list">
-          {permissions.privacy_capabilities.map((cap) => (
+          {permissions.privacy_capabilities.map((cap) => {
+            const capLabel = localizePrivacyCap(cap.capability, cap.label, t);
+            return (
             <div key={cap.capability} className="perm-row">
               <div>
                 <div className="perm-title">
-                  {cap.label}{" "}
+                  {capLabel}{" "}
                   {cap.in_use && (
                     <span className="sensitive-tag" style={{ marginLeft: 6 }}>
                       · {t.inUse}
@@ -444,18 +459,19 @@ export function PermissionsDeepView({
                   type="button"
                   className="panel-action-link"
                   onClick={() => onOpenPrivacyUri(cap.settings_uri)}
-                  title="Windows Privacy Settings"
+                  title={t.windowsPrivacySettings}
                 >
                   <ExternalLink size={14} aria-hidden="true" />
                 </button>
                 <SwitchControl
                   checked={cap.global_allowed}
-                  ariaLabel={cap.label}
+                  ariaLabel={capLabel}
                   onChange={(allow) => onTogglePrivacy(cap.capability, allow)}
                 />
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -476,24 +492,30 @@ export function PermissionsDeepView({
             <table className="ql-table">
               <thead>
                 <tr>
-                  <th style={{ width: "22%" }}>Time (ms)</th>
-                  <th style={{ width: "18%" }}>Permission</th>
-                  <th style={{ width: "28%" }}>Target / Component</th>
-                  <th style={{ width: "22%" }}>Duration / Status</th>
+                  <th style={{ width: "22%" }}>{t.colTimeMs}</th>
+                  <th style={{ width: "18%" }}>{t.colPermission}</th>
+                  <th style={{ width: "28%" }}>{t.colTargetComponent}</th>
+                  <th style={{ width: "22%" }}>{t.colDurationStatus}</th>
                   <th className="col-action" style={{ width: "10%" }}>{t.viewDetail}</th>
                 </tr>
               </thead>
               <tbody>
-                {invocations.map((inv) => (
+                {invocations.map((inv) => {
+                  const permLabel = localizePermissionName(inv.permission_name, t);
+                  const targetLabel =
+                    inv.category === "privacy"
+                      ? localizePrivacyCap(inv.permission_name, inv.target, t)
+                      : inv.target || inv.exe_path || "—";
+                  return (
                   <tr key={inv.id}>
                     <td className="mono tabular-nums">{formatTimePrecise(inv.started_at_ms)}</td>
                     <td>
                       <span className={inv.severity === "high" ? "sensitive-tag" : ""}>
-                        {t.ruleLabels[inv.permission_name] ?? inv.permission_name}
+                        {permLabel}
                       </span>
                     </td>
-                    <td className="mono" title={inv.target || inv.exe_path}>
-                      {inv.target || inv.exe_path || "—"}
+                    <td className="mono" title={targetLabel}>
+                      {targetLabel}
                     </td>
                     <td className="tabular-nums">
                       {inv.status === "active" ? (
@@ -508,14 +530,15 @@ export function PermissionsDeepView({
                       <button
                         type="button"
                         className="panel-action-link"
-                        aria-label={`${t.viewDetail} ${inv.permission_name}`}
+                        aria-label={`${t.viewDetail} ${permLabel}`}
                         onClick={() => openInvDetail(inv)}
                       >
                         <Eye size={14} aria-hidden="true" />
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -543,29 +566,29 @@ export function PermissionsDeepView({
           {selectedInv && (
             <div className="dialog-body detail-kv-list">
               <div className="detail-kv">
-                <span className="detail-k">Permission</span>
+                <span className="detail-k">{t.fieldPermission}</span>
                 <span className="detail-v">
-                  {t.ruleLabels[selectedInv.permission_name] ?? selectedInv.permission_name}
+                  {localizePermissionName(selectedInv.permission_name, t)}
                 </span>
               </div>
               <div className="detail-kv">
-                <span className="detail-k">Category</span>
-                <span className="detail-v">{selectedInv.category}</span>
+                <span className="detail-k">{t.fieldCategory}</span>
+                <span className="detail-v">{localizeCategory(selectedInv.category, t)}</span>
               </div>
               <div className="detail-kv">
-                <span className="detail-k">Started</span>
+                <span className="detail-k">{t.fieldStarted}</span>
                 <span className="detail-v mono tabular-nums">
                   {formatTimePrecise(selectedInv.started_at_ms)}
                 </span>
               </div>
               <div className="detail-kv">
-                <span className="detail-k">Ended</span>
+                <span className="detail-k">{t.fieldEnded}</span>
                 <span className="detail-v mono tabular-nums">
                   {selectedInv.ended_at_ms ? formatTimePrecise(selectedInv.ended_at_ms) : "—"}
                 </span>
               </div>
               <div className="detail-kv">
-                <span className="detail-k">Duration</span>
+                <span className="detail-k">{t.fieldDuration}</span>
                 <span className="detail-v tabular-nums">
                   {selectedInv.status === "active"
                     ? t.inUse
@@ -573,20 +596,22 @@ export function PermissionsDeepView({
                 </span>
               </div>
               <div className="detail-kv">
-                <span className="detail-k">Component</span>
+                <span className="detail-k">{t.fieldComponent}</span>
                 <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
                   {selectedInv.exe_path || "—"}
                 </span>
               </div>
               <div className="detail-kv">
-                <span className="detail-k">Target</span>
+                <span className="detail-k">{t.fieldTarget}</span>
                 <span className="detail-v mono" style={{ wordBreak: "break-all" }}>
-                  {selectedInv.target || "—"}
+                  {selectedInv.category === "privacy"
+                    ? localizePrivacyCap(selectedInv.permission_name, selectedInv.target, t)
+                    : selectedInv.target || "—"}
                 </span>
               </div>
               <div className="detail-kv">
-                <span className="detail-k">Detail</span>
-                <span className="detail-v">{selectedInv.detail}</span>
+                <span className="detail-k">{t.fieldDetail}</span>
+                <span className="detail-v">{localizeBackendDetail(selectedInv.detail, t)}</span>
               </div>
             </div>
           )}

@@ -19,18 +19,18 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const PRIVACY_CAPABILITIES: &[(&str, &str, &str)] = &[
-    ("webcam", "摄像头", "ms-settings:privacy-webcam"),
-    ("microphone", "麦克风", "ms-settings:privacy-microphone"),
-    ("location", "位置信息", "ms-settings:privacy-location"),
-    ("broadFileSystemAccess", "广泛文件系统访问", "ms-settings:privacy-broadfilesystemaccess"),
-    ("documentsLibrary", "文档库", "ms-settings:privacy-documents"),
-    ("picturesLibrary", "图片库", "ms-settings:privacy-pictures"),
-    ("videosLibrary", "视频库", "ms-settings:privacy-videos"),
-    ("contacts", "通讯录", "ms-settings:privacy-contacts"),
-    ("appointments", "日历日程", "ms-settings:privacy-calendar"),
-    ("graphicsCaptureProgrammatic", "屏幕捕获", "ms-settings:privacy-graphicscaptureprogrammatic"),
-    ("bluetoothSync", "蓝牙设备", "ms-settings:privacy-radios"),
-    ("radios", "无线电控制", "ms-settings:privacy-radios"),
+    ("webcam", "Camera", "ms-settings:privacy-webcam"),
+    ("microphone", "Microphone", "ms-settings:privacy-microphone"),
+    ("location", "Location", "ms-settings:privacy-location"),
+    ("broadFileSystemAccess", "Broad File System Access", "ms-settings:privacy-broadfilesystemaccess"),
+    ("documentsLibrary", "Documents Library", "ms-settings:privacy-documents"),
+    ("picturesLibrary", "Pictures Library", "ms-settings:privacy-pictures"),
+    ("videosLibrary", "Videos Library", "ms-settings:privacy-videos"),
+    ("contacts", "Contacts", "ms-settings:privacy-contacts"),
+    ("appointments", "Calendar", "ms-settings:privacy-calendar"),
+    ("graphicsCaptureProgrammatic", "Screen Capture", "ms-settings:privacy-graphicscaptureprogrammatic"),
+    ("bluetoothSync", "Bluetooth", "ms-settings:privacy-radios"),
+    ("radios", "Radios", "ms-settings:privacy-radios"),
 ];
 
 #[derive(Debug, Clone)]
@@ -223,7 +223,7 @@ fn add_bidirectional_block_rule(
         let out = hidden_cmd("netsh")
             .args(&args)
             .output()
-            .map_err(|e| format!("调用防火墙失败: {}", e))?;
+            .map_err(|e| format!("Failed to invoke firewall: {}", e))?;
 
         if !out.status.success() {
             let msg = String::from_utf8_lossy(&out.stderr);
@@ -277,7 +277,7 @@ pub fn set_app_network_blocked(
 
     let targets = expand_app_exe_targets(app_name, exe_paths, live_pids);
     if targets.is_empty() {
-        return Err("没有可配置的 .exe 组件路径".to_string());
+        return Err("No configurable .exe component paths found".to_string());
     }
 
     let mut created = 0usize;
@@ -290,7 +290,7 @@ pub fn set_app_network_blocked(
     }
 
     if created == 0 {
-        return Err(format!("创建防火墙规则失败（需要管理员权限）: {}", last_err));
+        return Err(format!("Failed to create firewall rule (administrator privileges required): {}", last_err));
     }
 
     // Immediately terminate existing established TCP connections (e.g. Lark WebSocket/TLS sessions)
@@ -372,7 +372,7 @@ pub fn set_ip_blocked(
                         "description=KeepEye reversible IP block rule",
                     ])
                     .output()
-                    .map_err(|e| format!("调用防火墙失败: {}", e))?;
+                    .map_err(|e| format!("Failed to invoke firewall: {}", e))?;
                 if out.status.success() {
                     store.upsert_audit_rule(&AuditRule {
                         id: rule_id,
@@ -393,7 +393,7 @@ pub fn set_ip_blocked(
             }
         }
         if created == 0 {
-            return Err(format!("屏蔽 IP 失败（需要管理员权限）: {}", last_err));
+            return Err(format!("Failed to block IP (administrator privileges required): {}", last_err));
         }
         let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, Some(&valid_ip));
         Ok(true)
@@ -437,9 +437,9 @@ pub fn diagnose_network_blocking(active_ips: &HashSet<(String, u16, String)>) ->
             #[cfg(windows)]
             {
                 let profiles = [
-                    ("DomainProfile", "域网络"),
-                    ("StandardProfile", "专用网络"),
-                    ("PublicProfile", "公用网络"),
+                    ("DomainProfile", "Domain"),
+                    ("StandardProfile", "Private"),
+                    ("PublicProfile", "Public"),
                 ];
                 for (key_name, label) in profiles {
                     let sub = format!(
@@ -447,13 +447,13 @@ pub fn diagnose_network_blocking(active_ips: &HashSet<(String, u16, String)>) ->
                         key_name
                     );
                     if read_reg_u32(true, &sub, "EnableFirewall") == Some(0) {
-                        sys_warnings.push(format!("Windows 防火墙「{}」配置档已关闭，拦截规则可能不生效", label));
+                        sys_warnings.push(format!("Windows Firewall profile \"{}\" is disabled; blocking rules may not take effect", label));
                     }
                     if let Some(ex) = read_reg_string(true, &sub, "ExcludedInterfaces")
                         .or_else(|| read_reg_string(true, &sub, "DisabledInterfaceAliases"))
                     {
                         if !ex.trim().is_empty() && !ex.trim().eq_ignore_ascii_case("NotConfigured") {
-                            sys_warnings.push(format!("防火墙「{}」存在排除网卡 ({})，相关流量可能绕过拦截", label, ex.trim()));
+                            sys_warnings.push(format!("Firewall profile \"{}\" excludes interfaces ({}); traffic may bypass blocking", label, ex.trim()));
                         }
                     }
                 }
@@ -463,7 +463,7 @@ pub fn diagnose_network_blocking(active_ips: &HashSet<(String, u16, String)>) ->
                     "ProxyEnable",
                 ) == Some(1)
                 {
-                    sys_warnings.push("检测到系统已启用本地/HTTP 代理，走代理回环的流量可能绕过按程序禁网规则".to_string());
+                    sys_warnings.push("System HTTP/local proxy is enabled; proxied loopback traffic may bypass per-app firewall rules".to_string());
                 }
             }
             guard.1 = sys_warnings;
@@ -476,14 +476,14 @@ pub fn diagnose_network_blocking(active_ips: &HashSet<(String, u16, String)>) ->
         .iter()
         .any(|(ip, _, _)| ip == "127.0.0.1" || ip == "::1");
     if has_loopback {
-        warnings.push("该软件存在本机回环连接 (127.0.0.1/::1)，若通过本地代理/TUN 转发可能绕过常规防火墙规则".to_string());
+        warnings.push("App has local loopback connections (127.0.0.1/::1); proxy/TUN forwarding may bypass standard firewall rules".to_string());
     }
     warnings
 }
 
 fn remove_firewall_rule_by_name(rule_name: &str) -> Result<(), String> {
     if !rule_name.starts_with("KeepEye_") && !rule_name.starts_with("QuietLens_") {
-        return Err("拒绝删除非 KeepEye 创建的防火墙规则".to_string());
+        return Err("Refused to delete firewall rule not created by KeepEye".to_string());
     }
     let out = hidden_cmd("netsh")
         .args([
@@ -494,12 +494,12 @@ fn remove_firewall_rule_by_name(rule_name: &str) -> Result<(), String> {
             &format!("name={}", rule_name),
         ])
         .output()
-        .map_err(|e| format!("移除防火墙规则失败: {}", e))?;
+        .map_err(|e| format!("Failed to remove firewall rule: {}", e))?;
     if !out.status.success() {
         let txt = String::from_utf8_lossy(&out.stdout);
         // Ignore "no rules match" when already deleted manually
         if !txt.to_ascii_lowercase().contains("no rules match") && !txt.contains("没有与指定标准相匹配的规则") {
-            return Err(format!("移除防火墙规则失败: {}", txt.trim()));
+            return Err(format!("Failed to remove firewall rule: {}", txt.trim()));
         }
     }
     Ok(())
@@ -659,7 +659,7 @@ pub fn toggle_startup_entry(
         "startup_folder" => {
             let src = PathBuf::from(&entry.command);
             if !src.exists() {
-                return Err("启动文件夹条目已不存在".to_string());
+                return Err("Startup folder entry no longer exists".to_string());
             }
             let backup_dir = std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
@@ -669,9 +669,9 @@ pub fn toggle_startup_entry(
             std::fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
             let dst = backup_dir.join(
                 src.file_name()
-                    .ok_or_else(|| "无效启动文件名".to_string())?,
+                    .ok_or_else(|| "Invalid startup file name".to_string())?,
             );
-            std::fs::rename(&src, &dst).map_err(|e| format!("移动启动项失败: {}", e))?;
+            std::fs::rename(&src, &dst).map_err(|e| format!("Failed to move startup entry: {}", e))?;
             let backup = StartupFileBackup {
                 original_path: src.to_string_lossy().to_string(),
                 backup_path: dst.to_string_lossy().to_string(),
@@ -696,10 +696,10 @@ pub fn toggle_startup_entry(
             let out = hidden_cmd("schtasks")
                 .args(["/Change", "/TN", &valid, "/DISABLE"])
                 .output()
-                .map_err(|e| format!("禁用计划任务失败: {}", e))?;
+                .map_err(|e| format!("Failed to disable scheduled task: {}", e))?;
             if !out.status.success() {
                 return Err(format!(
-                    "禁用计划任务失败: {}",
+                    "Failed to disable scheduled task: {}",
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
             }
@@ -718,7 +718,7 @@ pub fn toggle_startup_entry(
             })?;
             Ok(())
         }
-        _ => Err("不支持的启动项类型".to_string()),
+        _ => Err("Unsupported startup entry type".to_string()),
     }
 }
 
@@ -847,7 +847,7 @@ pub fn toggle_privacy_capability(
     allow: bool,
 ) -> Result<(), String> {
     let Some(&(cap, label, _)) = PRIVACY_CAPABILITIES.iter().find(|&&(c, _, _)| c == capability) else {
-        return Err("不支持的隐私权限项".to_string());
+        return Err("Unsupported privacy capability".to_string());
     };
     let subkey = format!(
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{}",
@@ -867,7 +867,7 @@ pub fn toggle_privacy_capability(
         store.upsert_audit_rule(&AuditRule {
             id: rule_id,
             app_key: "*".to_string(),
-            app_name: "系统隐私全局策略".to_string(),
+            app_name: "System Privacy Policy".to_string(),
             exe_path: String::new(),
             rule_type: "privacy_cap".to_string(),
             target: cap.to_string(),
@@ -884,7 +884,7 @@ pub fn toggle_privacy_capability(
 
 pub fn open_privacy_settings(uri: &str) -> Result<(), String> {
     if !PRIVACY_CAPABILITIES.iter().any(|&(_, _, allowed)| allowed == uri) {
-        return Err("拒绝打开非允许列表内的系统设置 URI".to_string());
+        return Err("Refused to open non-allowlisted system settings URI".to_string());
     }
     #[cfg(windows)]
     unsafe {
@@ -907,12 +907,12 @@ pub fn open_privacy_settings(uri: &str) -> Result<(), String> {
 
 pub fn suspend_or_resume_pids(pids: &[u32], name: &str, suspend: bool) -> Result<usize, String> {
     if pids.is_empty() {
-        return Err("当前程序未在运行".to_string());
+        return Err("App is not currently running".to_string());
     }
     let mut touched = 0usize;
     for &pid in pids {
         if is_critical_protected_process(pid, name) {
-            return Err(format!("已拒绝操作受保护的系统核心进程: {}", name));
+            return Err(format!("Refused to modify protected system process: {}", name));
         }
         #[cfg(windows)]
         unsafe {
@@ -942,19 +942,19 @@ pub fn suspend_or_resume_pids(pids: &[u32], name: &str, suspend: bool) -> Result
         }
     }
     if touched == 0 {
-        return Err("操作失败（目标进程可能需要管理员权限）".to_string());
+        return Err("Process action failed (administrator privileges may be required)".to_string());
     }
     Ok(touched)
 }
 
 pub fn terminate_pids(pids: &[u32], name: &str) -> Result<usize, String> {
     if pids.is_empty() {
-        return Err("当前程序未在运行".to_string());
+        return Err("App is not currently running".to_string());
     }
     let mut killed = 0usize;
     for &pid in pids {
         if is_critical_protected_process(pid, name) {
-            return Err(format!("已拒绝结束受保护的系统核心进程: {}", name));
+            return Err(format!("Refused to terminate protected system process: {}", name));
         }
         #[cfg(windows)]
         unsafe {
@@ -971,14 +971,14 @@ pub fn terminate_pids(pids: &[u32], name: &str) -> Result<usize, String> {
         }
     }
     if killed == 0 {
-        return Err("结束进程失败（需要管理员权限或进程已退出）".to_string());
+        return Err("Failed to end process (administrator privileges required or process exited)".to_string());
     }
     Ok(killed)
 }
 
 pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
     let Some(rule) = store.get_audit_rule(rule_id)? else {
-        return Err("未找到对应权限规则记录".to_string());
+        return Err("Permission rule record not found".to_string());
     };
     if !rule.active {
         return Ok(());
@@ -990,7 +990,7 @@ pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
         }
         "startup_reg" => {
             let backup: RegistryBackup = serde_json::from_str(&rule.original_value)
-                .map_err(|e| format!("解析启动项备份失败: {}", e))?;
+                .map_err(|e| format!("Failed to parse startup backup: {}", e))?;
             #[cfg(windows)]
             write_reg_string(
                 backup.hive.eq_ignore_ascii_case("HKLM"),
@@ -1001,10 +1001,10 @@ pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
         }
         "startup_folder" => {
             let backup: StartupFileBackup = serde_json::from_str(&rule.original_value)
-                .map_err(|e| format!("解析启动文件备份失败: {}", e))?;
+                .map_err(|e| format!("Failed to parse startup file backup: {}", e))?;
             if Path::new(&backup.backup_path).exists() {
                 std::fs::rename(&backup.backup_path, &backup.original_path)
-                    .map_err(|e| format!("还原启动文件失败: {}", e))?;
+                    .map_err(|e| format!("Failed to restore startup file: {}", e))?;
             }
         }
         "scheduled_task" => {
@@ -1012,10 +1012,10 @@ pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
             let out = hidden_cmd("schtasks")
                 .args(["/Change", "/TN", &valid, "/ENABLE"])
                 .output()
-                .map_err(|e| format!("恢复计划任务失败: {}", e))?;
+                .map_err(|e| format!("Failed to restore scheduled task: {}", e))?;
             if !out.status.success() {
                 return Err(format!(
-                    "恢复计划任务失败: {}",
+                    "Failed to restore scheduled task: {}",
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
             }
@@ -1434,12 +1434,12 @@ fn write_reg_string(is_hklm: bool, subkey: &str, value_name: &str, data: &str) -
             None,
         );
         if err.is_err() {
-            return Err("写入注册表失败（可能需要管理员权限）".to_string());
+            return Err("Failed to write registry key (administrator privileges may be required)".to_string());
         }
         let set_err = RegSetValueExW(hkey, PCWSTR(val_w.as_ptr()), 0, REG_SZ, Some(bytes));
         let _ = RegCloseKey(hkey);
         if set_err.is_err() {
-            return Err("设置注册表键值失败".to_string());
+            return Err("Failed to set registry value".to_string());
         }
     }
     Ok(())
@@ -1458,12 +1458,12 @@ fn delete_reg_value(is_hklm: bool, subkey: &str, value_name: &str) -> Result<(),
     unsafe {
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), 0, KEY_SET_VALUE, &mut hkey).is_err() {
-            return Err("打开注册表项失败（可能需要管理员权限）".to_string());
+            return Err("Failed to open registry key (administrator privileges may be required)".to_string());
         }
         let del = RegDeleteValueW(hkey, PCWSTR(val_w.as_ptr()));
         let _ = RegCloseKey(hkey);
         if del.is_err() {
-            return Err("删除启动项键值失败".to_string());
+            return Err("Failed to delete startup registry value".to_string());
         }
     }
     Ok(())

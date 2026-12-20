@@ -126,7 +126,7 @@ pub fn start_etw(tx: SyncSender<RawTelemetryEvent>) -> EtwHandle {
 
     if start_err != ERROR_SUCCESS {
         return EtwHandle::inactive(format!(
-            "无法启动 ETW 会话 (错误码 {})，已降级为基础监控",
+            "Failed to start ETW session (error {}), falling back to basic monitoring",
             start_err.0
         ));
     }
@@ -583,5 +583,5 @@ unsafe fn parse_dns_event(record: *const EVENT_RECORD, event_id: u16) -> Option<
 
 #[cfg(not(windows))]
 pub fn start_etw(_tx: SyncSender<RawTelemetryEvent>) -> EtwHandle {
-    EtwHandle::inactive("非 Windows 平台不支持 ETW".to_string())
+    EtwHandle::inactive("ETW is not supported on non-Windows platforms".to_string())
 }
