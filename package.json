@@ -22,5 +22,6 @@
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.8.2",
     "vite": "^6.2.0"
-  }
+  },
+  "license": "SEE LICENSE IN LICENSE"
 }
