@@ -5,12 +5,14 @@ import { SwitchControl } from "./Controls";
 
 interface OutboundIpPanelProps {
   ips: OutboundIpEntry[];
+  busyIps?: Record<string, boolean>;
   onToggleBlockIp: (ip: string, blocked: boolean) => void;
   expanded?: boolean;
 }
 
 export function OutboundIpPanel({
   ips,
+  busyIps,
   onToggleBlockIp,
   expanded = false,
 }: OutboundIpPanelProps) {
@@ -67,6 +69,7 @@ export function OutboundIpPanel({
                       <SwitchControl
                         checked={entry.is_blocked}
                         dangerOn
+                        disabled={Boolean(busyIps?.[entry.remote_ip])}
                         ariaLabel={entry.remote_ip}
                         onChange={(blocked) => onToggleBlockIp(entry.remote_ip, blocked)}
                       />

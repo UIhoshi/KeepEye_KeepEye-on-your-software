@@ -256,6 +256,7 @@ export function EventsView({ detail, onAddAllowedScope }: EventsViewProps) {
 
 interface PermissionsDeepViewProps {
   detail: AppDetail;
+  netBusy?: boolean;
   onToggleNetBlock: (blocked: boolean) => void;
   onToggleStartup: (entry: StartupEntry, enable: boolean) => void;
   onTogglePrivacy: (capability: string, allow: boolean) => void;
@@ -265,6 +266,7 @@ interface PermissionsDeepViewProps {
 
 export function PermissionsDeepView({
   detail,
+  netBusy = false,
   onToggleNetBlock,
   onToggleStartup,
   onTogglePrivacy,
@@ -325,7 +327,7 @@ export function PermissionsDeepView({
             <SwitchControl
               checked={permissions.net_blocked}
               dangerOn
-              disabled={permissions.is_protected}
+              disabled={permissions.is_protected || netBusy}
               ariaLabel={t.blockNet}
               label={permissions.net_blocked ? t.blocked : "OK"}
               onChange={onToggleNetBlock}

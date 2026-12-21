@@ -607,9 +607,13 @@ fn spawn_collector(
                     });
 
                     let mut new_active_ips: HashMap<String, HashSet<(String, u16, String)>> = HashMap::new();
+                    let mut apps_with_external_tcp: HashSet<String> = HashSet::new();
                     if let Ok(mut rt) = runtime.write() {
                         for c in conns {
                             if let Some((app_key, _, _)) = new_pid_map.get(&c.pid) {
+                                if c.remote_ip != "127.0.0.1" && c.remote_ip != "::1" {
+                                    apps_with_external_tcp.insert(app_key.clone());
+                                }
                                 new_active_ips
                                     .entry(app_key.clone())
                                     .or_default()
@@ -658,11 +662,20 @@ fn spawn_collector(
 
                     // Keep newly spawned helper .exes of blocked apps covered & kill persistent sockets
                     if is_elevated {
-                        for (app_key, pids) in &new_running {
-                            if store.find_active_rule_id_for_type(app_key, "firewall_app").is_some() {
-                                if let Some(touched) = apps_touched.get(app_key) {
+                        let blocked_keys = store.list_active_blocked_app_keys();
+                        for app_key in blocked_keys {
+                            if let Some(pids) = new_running.get(&app_key) {
+                                if let Some(touched) = apps_touched.get(&app_key) {
                                     let exes: Vec<String> = touched.2.iter().cloned().collect();
-                                    permissions::ensure_blocked_components_covered(&store, app_key, &touched.0, &exes, pids);
+                                    let has_ext = apps_with_external_tcp.contains(&app_key);
+                                    permissions::ensure_blocked_components_covered(
+                                        &store,
+                                        &app_key,
+                                        &touched.0,
+                                        &exes,
+                                        pids,
+                                        has_ext,
+                                    );
                                 }
                             }
                         }
@@ -791,117 +804,119 @@ fn list_apps(
 }
 
 #[tauri::command]
-fn get_app_detail(
+async fn get_app_detail(
     state: State<'_, AppState>,
     app_key: String,
     hours: Option<i64>,
 ) -> Result<AppDetail, String> {
-    let h = hours.unwrap_or(24).clamp(1, 168);
-    let row = state
-        .store
-        .get_app_row(&app_key)?
-        .ok_or_else(|| "App record not found".to_string())?;
-    let (name, exe_path, mut components, is_system, pinned, is_elevated_proc, integrity_level, last_seen) = row;
-    if components.is_empty() && !exe_path.is_empty() {
-        components.push(exe_path.clone());
-    }
+    let store = state.store.clone();
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let h = hours.unwrap_or(24).clamp(1, 168);
+        let row = store
+            .get_app_row(&app_key)?
+            .ok_or_else(|| "App record not found".to_string())?;
+        let (name, exe_path, mut components, is_system, pinned, is_elevated_proc, integrity_level, last_seen) = row;
+        if components.is_empty() && !exe_path.is_empty() {
+            components.push(exe_path.clone());
+        }
 
-    let (pids, active_ips, privileges, suspended) = state
-        .runtime
-        .read()
-        .map(|r| {
-            let pids = r.running_pids.get(&app_key).cloned().unwrap_or_default();
-            let aips = r.active_ips.get(&app_key).cloned().unwrap_or_default();
-            let privs = r
-                .app_meta
-                .get(&app_key)
-                .map(|m| m.4.clone())
-                .unwrap_or_default();
-            let susp = r.suspended_apps.contains(&app_key);
-            (pids, aips, privs, susp)
+        let (pids, active_ips, privileges, suspended) = runtime
+            .read()
+            .map(|r| {
+                let pids = r.running_pids.get(&app_key).cloned().unwrap_or_default();
+                let aips = r.active_ips.get(&app_key).cloned().unwrap_or_default();
+                let privs = r
+                    .app_meta
+                    .get(&app_key)
+                    .map(|m| m.4.clone())
+                    .unwrap_or_default();
+                let susp = r.suspended_apps.contains(&app_key);
+                (pids, aips, privs, susp)
+            })
+            .unwrap_or_default();
+
+        let (path_buckets, op_breakdown) = store.get_path_buckets(&app_key, h)?;
+        let outbound_ips = store.get_outbound_ips(&app_key, h, &active_ips)?;
+        let recent_events = store.get_recent_events(&app_key, h, 300)?;
+        let permission_invocations = store.get_permission_invocations(&app_key, h, 200)?;
+        let anomalies = store.get_anomalies(&app_key, h)?;
+        let auto_allowed_roots = derive_auto_allowed_roots(&name, &components);
+        let user_allowed_roots = store.get_app_allowed_scopes(&app_key).unwrap_or_default();
+        let net_warnings = permissions::diagnose_network_blocking(&active_ips);
+
+        let net_rule_id = store.find_active_rule_id_for_type(&app_key, "firewall_app");
+        let blocked_ips: Vec<String> = outbound_ips
+            .iter()
+            .filter(|i| i.is_blocked)
+            .map(|i| i.remote_ip.clone())
+            .collect();
+        let startup_entries =
+            permissions::list_startup_entries_for_app(&store, &app_key, &name, &components);
+        let privacy_capabilities = permissions::list_privacy_capabilities_for_app(&components);
+        let services = permissions::list_services_for_app(&name, &components);
+
+        let is_protected = pids
+            .iter()
+            .any(|&pid| is_critical_protected_process(pid, &name))
+            || is_critical_protected_process(1000, &name);
+
+        let summary = AppSummary {
+            app_key: app_key.clone(),
+            name,
+            exe_path,
+            pids: pids.clone(),
+            components: components.clone(),
+            is_running: !pids.is_empty(),
+            pinned,
+            is_system,
+            total_events: op_breakdown.total,
+            file_reads: op_breakdown.file_read,
+            file_writes: op_breakdown.file_write,
+            registry_ops: op_breakdown.registry,
+            net_events: op_breakdown.network,
+            is_net_blocked: net_rule_id.is_some(),
+            is_elevated_proc,
+            integrity_level: integrity_level.clone(),
+            is_suspended: suspended,
+            last_seen,
+        };
+
+        let permissions = PermissionSnapshot {
+            app_key,
+            net_blocked: net_rule_id.is_some(),
+            net_rule_id,
+            blocked_ips,
+            startup_entries,
+            privacy_capabilities,
+            services,
+            is_elevated: is_elevated_proc,
+            integrity_level,
+            privileges,
+            is_suspended: suspended,
+            active_pids: pids,
+            components,
+            is_protected,
+            net_warnings,
+        };
+
+        Ok(AppDetail {
+            summary,
+            path_buckets,
+            op_breakdown,
+            outbound_ips,
+            recent_events,
+            permission_invocations,
+            anomalies,
+            scope_policy: ScopePolicy {
+                auto_allowed_roots,
+                user_allowed_roots,
+            },
+            permissions,
         })
-        .unwrap_or_default();
-
-    let (path_buckets, op_breakdown) = state.store.get_path_buckets(&app_key, h)?;
-    let outbound_ips = state.store.get_outbound_ips(&app_key, h, &active_ips)?;
-    let recent_events = state.store.get_recent_events(&app_key, h, 300)?;
-    let permission_invocations = state.store.get_permission_invocations(&app_key, h, 200)?;
-    let anomalies = state.store.get_anomalies(&app_key, h)?;
-    let auto_allowed_roots = derive_auto_allowed_roots(&name, &components);
-    let user_allowed_roots = state.store.get_app_allowed_scopes(&app_key).unwrap_or_default();
-    let net_warnings = permissions::diagnose_network_blocking(&active_ips);
-
-    let net_rule_id = state
-        .store
-        .find_active_rule_id_for_type(&app_key, "firewall_app");
-    let blocked_ips: Vec<String> = outbound_ips
-        .iter()
-        .filter(|i| i.is_blocked)
-        .map(|i| i.remote_ip.clone())
-        .collect();
-    let startup_entries =
-        permissions::list_startup_entries_for_app(&state.store, &app_key, &name, &components);
-    let privacy_capabilities = permissions::list_privacy_capabilities_for_app(&components);
-    let services = permissions::list_services_for_app(&name, &components);
-
-    let is_protected = pids
-        .iter()
-        .any(|&pid| is_critical_protected_process(pid, &name))
-        || is_critical_protected_process(1000, &name);
-
-    let summary = AppSummary {
-        app_key: app_key.clone(),
-        name,
-        exe_path,
-        pids: pids.clone(),
-        components: components.clone(),
-        is_running: !pids.is_empty(),
-        pinned,
-        is_system,
-        total_events: op_breakdown.total,
-        file_reads: op_breakdown.file_read,
-        file_writes: op_breakdown.file_write,
-        registry_ops: op_breakdown.registry,
-        net_events: op_breakdown.network,
-        is_net_blocked: net_rule_id.is_some(),
-        is_elevated_proc,
-        integrity_level: integrity_level.clone(),
-        is_suspended: suspended,
-        last_seen,
-    };
-
-    let permissions = PermissionSnapshot {
-        app_key,
-        net_blocked: net_rule_id.is_some(),
-        net_rule_id,
-        blocked_ips,
-        startup_entries,
-        privacy_capabilities,
-        services,
-        is_elevated: is_elevated_proc,
-        integrity_level,
-        privileges,
-        is_suspended: suspended,
-        active_pids: pids,
-        components,
-        is_protected,
-        net_warnings,
-    };
-
-    Ok(AppDetail {
-        summary,
-        path_buckets,
-        op_breakdown,
-        outbound_ips,
-        recent_events,
-        permission_invocations,
-        anomalies,
-        scope_policy: ScopePolicy {
-            auto_allowed_roots,
-            user_allowed_roots,
-        },
-        permissions,
     })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]
@@ -921,48 +936,56 @@ fn clear_monitoring_history(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_app_network_blocked(
+async fn set_app_network_blocked(
     state: State<'_, AppState>,
     app_key: String,
     blocked: bool,
 ) -> Result<bool, String> {
-    let (name, exe_path, mut components, ..) = state
-        .store
-        .get_app_row(&app_key)?
-        .ok_or_else(|| "App record not found".to_string())?;
-    if components.is_empty() && !exe_path.is_empty() {
-        components.push(exe_path);
-    }
-    let live_pids = state
-        .runtime
-        .read()
-        .ok()
-        .and_then(|r| r.running_pids.get(&app_key).cloned())
-        .unwrap_or_default();
-    permissions::set_app_network_blocked(&state.store, &app_key, &name, &components, &live_pids, blocked)
+    let store = state.store.clone();
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, exe_path, mut components, ..) = store
+            .get_app_row(&app_key)?
+            .ok_or_else(|| "App record not found".to_string())?;
+        if components.is_empty() && !exe_path.is_empty() {
+            components.push(exe_path);
+        }
+        let live_pids = runtime
+            .read()
+            .ok()
+            .and_then(|r| r.running_pids.get(&app_key).cloned())
+            .unwrap_or_default();
+        permissions::set_app_network_blocked(&store, &app_key, &name, &components, &live_pids, blocked)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]
-fn set_ip_blocked(
+async fn set_ip_blocked(
     state: State<'_, AppState>,
     app_key: String,
     remote_ip: String,
     blocked: bool,
 ) -> Result<bool, String> {
-    let (name, exe_path, mut components, ..) = state
-        .store
-        .get_app_row(&app_key)?
-        .ok_or_else(|| "App record not found".to_string())?;
-    if components.is_empty() && !exe_path.is_empty() {
-        components.push(exe_path);
-    }
-    let live_pids = state
-        .runtime
-        .read()
-        .ok()
-        .and_then(|r| r.running_pids.get(&app_key).cloned())
-        .unwrap_or_default();
-    permissions::set_ip_blocked(&state.store, &app_key, &name, &components, &live_pids, &remote_ip, blocked)
+    let store = state.store.clone();
+    let runtime = state.runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, exe_path, mut components, ..) = store
+            .get_app_row(&app_key)?
+            .ok_or_else(|| "App record not found".to_string())?;
+        if components.is_empty() && !exe_path.is_empty() {
+            components.push(exe_path);
+        }
+        let live_pids = runtime
+            .read()
+            .ok()
+            .and_then(|r| r.running_pids.get(&app_key).cloned())
+            .unwrap_or_default();
+        permissions::set_ip_blocked(&store, &app_key, &name, &components, &live_pids, &remote_ip, blocked)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]
@@ -996,17 +1019,21 @@ fn remove_app_allowed_scope(
 }
 
 #[tauri::command]
-fn toggle_startup_entry(
+async fn toggle_startup_entry(
     state: State<'_, AppState>,
     app_key: String,
     entry: StartupEntry,
     enable: bool,
 ) -> Result<(), String> {
-    let (name, exe_path, ..) = state
-        .store
-        .get_app_row(&app_key)?
-        .ok_or_else(|| "App record not found".to_string())?;
-    permissions::toggle_startup_entry(&state.store, &app_key, &name, &exe_path, &entry, enable)
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, exe_path, ..) = store
+            .get_app_row(&app_key)?
+            .ok_or_else(|| "App record not found".to_string())?;
+        permissions::toggle_startup_entry(&store, &app_key, &name, &exe_path, &entry, enable)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]
@@ -1075,13 +1102,19 @@ fn list_audit_rules(state: State<'_, AppState>, active_only: Option<bool>) -> Re
 }
 
 #[tauri::command]
-fn restore_audit_rule(state: State<'_, AppState>, rule_id: String) -> Result<(), String> {
-    permissions::restore_audit_rule(&state.store, &rule_id)
+async fn restore_audit_rule(state: State<'_, AppState>, rule_id: String) -> Result<(), String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || permissions::restore_audit_rule(&store, &rule_id))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]
-fn restore_all_audit_rules(state: State<'_, AppState>) -> Result<usize, String> {
-    permissions::restore_all_audit_rules(&state.store)
+async fn restore_all_audit_rules(state: State<'_, AppState>) -> Result<usize, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || permissions::restore_all_audit_rules(&store))
+        .await
+        .map_err(|e| format!("Task join error: {}", e))?
 }
 
 #[tauri::command]

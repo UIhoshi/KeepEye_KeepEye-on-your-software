@@ -7,6 +7,7 @@ import { SwitchControl } from "./Controls";
 
 interface AppHeaderStripProps {
   detail: AppDetail;
+  netBusy?: boolean;
   onTogglePin: () => void;
   onToggleNetBlock: (blocked: boolean) => void;
   onToggleSuspend: () => void;
@@ -14,6 +15,7 @@ interface AppHeaderStripProps {
 
 export function AppHeaderStrip({
   detail,
+  netBusy = false,
   onTogglePin,
   onToggleNetBlock,
   onToggleSuspend,
@@ -92,7 +94,7 @@ export function AppHeaderStrip({
           checked={summary.is_net_blocked}
           onChange={onToggleNetBlock}
           dangerOn
-          disabled={permissions.is_protected}
+          disabled={permissions.is_protected || netBusy}
           ariaLabel={t.blockNet}
           label={t.blockNet}
         />

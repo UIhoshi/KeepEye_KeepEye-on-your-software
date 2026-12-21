@@ -1121,6 +1121,74 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Ok(rows.flatten().collect())
     }
+
+    pub fn upsert_audit_rules_batch(&self, rules: &[AuditRule]) -> Result<(), String> {
+        if rules.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO audit_rules (id, app_key, app_name, exe_path, rule_type, target, rule_name, original_value, active, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(id) DO UPDATE SET
+                         active = excluded.active,
+                         original_value = excluded.original_value,
+                         created_at = excluded.created_at",
+                )
+                .map_err(|e| e.to_string())?;
+            for rule in rules {
+                stmt.execute(params![
+                    rule.id,
+                    rule.app_key,
+                    rule.app_name,
+                    rule.exe_path,
+                    rule.rule_type,
+                    rule.target,
+                    rule.rule_name,
+                    rule.original_value,
+                    rule.active as i32,
+                    rule.created_at,
+                ])
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn mark_audit_rules_inactive_batch(&self, ids: &[String]) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|_| "Database lock error".to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE audit_rules SET active = 0 WHERE id = ?1")
+                .map_err(|e| e.to_string())?;
+            for id in ids {
+                stmt.execute(params![id]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn list_active_blocked_app_keys(&self) -> HashSet<String> {
+        let Ok(conn) = self.conn.lock() else {
+            return HashSet::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT app_key FROM audit_rules WHERE active = 1 AND rule_type = 'firewall_app'",
+        ) else {
+            return HashSet::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+            return HashSet::new();
+        };
+        rows.flatten().collect()
+    }
 }
 
 #[cfg(test)]
@@ -1296,6 +1364,63 @@ mod tests {
         let store = Store::open_at(&path).unwrap();
         assert!(store.get_app_row("old1").unwrap().is_none());
         assert_eq!(store.active_rule_count(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn batch_audit_rule_helpers_and_active_blocked_keys() {
+        let path = temp_path("batch_rules");
+        let store = Store::open_at(&path).unwrap();
+        let now = Utc::now().timestamp();
+        let rules = vec![
+            AuditRule {
+                id: "b1".into(),
+                app_key: "app_a".into(),
+                app_name: "AppA".into(),
+                exe_path: r"C:\AppA\a.exe".into(),
+                rule_type: "firewall_app".into(),
+                target: r"C:\AppA\a.exe".into(),
+                rule_name: "KeepEye_BlockAppOut_a".into(),
+                original_value: "allow".into(),
+                active: true,
+                created_at: now,
+            },
+            AuditRule {
+                id: "b2".into(),
+                app_key: "app_a".into(),
+                app_name: "AppA".into(),
+                exe_path: r"C:\AppA\a.exe".into(),
+                rule_type: "firewall_app".into(),
+                target: r"C:\AppA\a.exe".into(),
+                rule_name: "KeepEye_BlockAppIn_a".into(),
+                original_value: "allow".into(),
+                active: true,
+                created_at: now,
+            },
+            AuditRule {
+                id: "b3".into(),
+                app_key: "app_b".into(),
+                app_name: "AppB".into(),
+                exe_path: r"C:\AppB\b.exe".into(),
+                rule_type: "firewall_ip".into(),
+                target: "1.2.3.4".into(),
+                rule_name: "KeepEye_BlockIPOut_b".into(),
+                original_value: "allow".into(),
+                active: true,
+                created_at: now,
+            },
+        ];
+        store.upsert_audit_rules_batch(&rules).unwrap();
+        assert_eq!(store.active_rule_count(), 3);
+        let blocked = store.list_active_blocked_app_keys();
+        assert!(blocked.contains("app_a"));
+        assert!(!blocked.contains("app_b"));
+
+        store
+            .mark_audit_rules_inactive_batch(&["b1".to_string(), "b2".to_string()])
+            .unwrap();
+        assert_eq!(store.active_rule_count(), 1);
+        assert!(store.list_active_blocked_app_keys().is_empty());
         let _ = std::fs::remove_file(&path);
     }
 }

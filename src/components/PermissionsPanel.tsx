@@ -6,6 +6,7 @@ import { SwitchControl } from "./Controls";
 
 interface PermissionsPanelProps {
   detail: AppDetail;
+  netBusy?: boolean;
   onToggleNetBlock: (blocked: boolean) => void;
   onToggleFirstStartup: (enable: boolean) => void;
   onOpenPermissionsTab: () => void;
@@ -15,6 +16,7 @@ interface PermissionsPanelProps {
 
 export function PermissionsPanel({
   detail,
+  netBusy = false,
   onToggleNetBlock,
   onToggleFirstStartup,
   onOpenPermissionsTab,
@@ -66,7 +68,7 @@ export function PermissionsPanel({
           </div>
           <SwitchControl
             checked={!permissions.net_blocked}
-            disabled={permissions.is_protected}
+            disabled={permissions.is_protected || netBusy}
             ariaLabel={t.permNetwork}
             onChange={(allow) => onToggleNetBlock(!allow)}
           />

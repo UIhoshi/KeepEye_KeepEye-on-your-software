@@ -168,16 +168,186 @@ pub fn expand_app_exe_targets(app_name: &str, exe_paths: &[String], live_pids: &
     targets
 }
 
+fn validate_keepeye_rule_prefix(rule_name: &str) -> Result<(), String> {
+    if !rule_name.starts_with("KeepEye_") && !rule_name.starts_with("QuietLens_") {
+        return Err("Refused to delete firewall rule not created by KeepEye".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+struct ComGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl ComGuard {
+    fn init_mta() -> Result<Self, String> {
+        use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self { should_uninit: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self { should_uninit: false })
+        } else {
+            Err(format!("Failed to initialize COM for firewall API: {:?}", hr))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(windows)]
+struct FirewallSession {
+    rules: windows::Win32::NetworkManagement::WindowsFirewall::INetFwRules,
+    _com: ComGuard,
+}
+
+#[cfg(windows)]
+impl FirewallSession {
+    fn open() -> Result<Self, String> {
+        use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwPolicy2, NetFwPolicy2};
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+        let com = ComGuard::init_mta()?;
+        let policy: INetFwPolicy2 = unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_ALL) }
+            .map_err(|e| format!("Failed to invoke firewall policy COM interface: {}", e))?;
+        let rules = unsafe { policy.Rules() }
+            .map_err(|e| format!("Failed to access firewall rules collection: {}", e))?;
+        Ok(Self { rules, _com: com })
+    }
+
+    fn remove_rule(&self, rule_name: &str) -> Result<(), String> {
+        validate_keepeye_rule_prefix(rule_name)?;
+        use windows::core::BSTR;
+        use windows::Win32::Foundation::E_ACCESSDENIED;
+
+        let name_bstr = BSTR::from(rule_name);
+        for _ in 0..4 {
+            let exists = unsafe { self.rules.Item(&name_bstr) }.is_ok();
+            if !exists {
+                break;
+            }
+            if let Err(e) = unsafe { self.rules.Remove(&name_bstr) } {
+                if e.code() == E_ACCESSDENIED {
+                    return Err("Failed to remove firewall rule (administrator privileges required)".to_string());
+                }
+                return Err(format!("Failed to remove firewall rule: {}", e));
+            }
+        }
+        Ok(())
+    }
+
+    fn add_block_rule(
+        &self,
+        rule_name: &str,
+        valid_exe: Option<&str>,
+        remote_ip: Option<&str>,
+        dir: &str,
+        description: &str,
+    ) -> Result<(), String> {
+        use windows::core::BSTR;
+        use windows::Win32::Foundation::{E_ACCESSDENIED, VARIANT_TRUE};
+        use windows::Win32::NetworkManagement::WindowsFirewall::{
+            INetFwRule, NetFwRule, NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY,
+            NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
+        };
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+        self.remove_rule(rule_name)?;
+
+        let rule: INetFwRule = unsafe { CoCreateInstance(&NetFwRule, None, CLSCTX_ALL) }
+            .map_err(|e| format!("Failed to allocate firewall rule object: {}", e))?;
+
+        unsafe {
+            rule.SetName(&BSTR::from(rule_name))
+                .map_err(|e| format!("Failed to set rule name: {}", e))?;
+            rule.SetDescription(&BSTR::from(description))
+                .map_err(|e| format!("Failed to set rule description: {}", e))?;
+            rule.SetGrouping(&BSTR::from("KeepEye"))
+                .map_err(|e| format!("Failed to set rule grouping: {}", e))?;
+            if let Some(exe) = valid_exe {
+                rule.SetApplicationName(&BSTR::from(exe))
+                    .map_err(|e| format!("Failed to set rule application: {}", e))?;
+            }
+            if let Some(ip) = remote_ip {
+                rule.SetRemoteAddresses(&BSTR::from(ip))
+                    .map_err(|e| format!("Failed to set rule remote IP: {}", e))?;
+            }
+            rule.SetProtocol(NET_FW_IP_PROTOCOL_ANY.0)
+                .map_err(|e| format!("Failed to set rule protocol: {}", e))?;
+            rule.SetDirection(if dir == "in" {
+                NET_FW_RULE_DIR_IN
+            } else {
+                NET_FW_RULE_DIR_OUT
+            })
+            .map_err(|e| format!("Failed to set rule direction: {}", e))?;
+            rule.SetAction(NET_FW_ACTION_BLOCK)
+                .map_err(|e| format!("Failed to set rule action: {}", e))?;
+            rule.SetProfiles(NET_FW_PROFILE2_ALL.0)
+                .map_err(|e| format!("Failed to set rule profiles: {}", e))?;
+            rule.SetInterfaceTypes(&BSTR::from("All"))
+                .map_err(|e| format!("Failed to set rule interface types: {}", e))?;
+            rule.SetEnabled(VARIANT_TRUE)
+                .map_err(|e| format!("Failed to enable rule: {}", e))?;
+
+            if let Err(e) = self.rules.Add(&rule) {
+                if e.code() == E_ACCESSDENIED {
+                    return Err("Failed to create firewall rule (administrator privileges required)".to_string());
+                }
+                return Err(format!("Failed to add firewall rule: {}", e));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+struct FirewallSession;
+
+#[cfg(not(windows))]
+impl FirewallSession {
+    fn open() -> Result<Self, String> {
+        Err("Windows Firewall COM API is only supported on Windows".to_string())
+    }
+
+    fn remove_rule(&self, rule_name: &str) -> Result<(), String> {
+        validate_keepeye_rule_prefix(rule_name)?;
+        Err("Windows Firewall COM API is only supported on Windows".to_string())
+    }
+
+    fn add_block_rule(
+        &self,
+        _rule_name: &str,
+        _valid_exe: Option<&str>,
+        _remote_ip: Option<&str>,
+        _dir: &str,
+        _description: &str,
+    ) -> Result<(), String> {
+        Err("Windows Firewall COM API is only supported on Windows".to_string())
+    }
+}
+
 fn add_bidirectional_block_rule(
-    store: &Store,
+    fw: &FirewallSession,
     app_key: &str,
     app_name: &str,
     valid_exe: &str,
     remote_ip: Option<&str>,
     rule_type: &str,
+    created_out: &mut Vec<AuditRule>,
 ) -> Result<(), String> {
     let mut last_err = String::new();
     let mut created = 0usize;
+    let now = Utc::now().timestamp();
 
     for (dir, dir_tag) in [("out", "Out"), ("in", "In")] {
         let seed = if let Some(ip) = remote_ip {
@@ -197,42 +367,18 @@ fn add_bidirectional_block_rule(
             format!("fw_app_{}_{}", app_key, deterministic_rule_name(dir_tag, &seed))
         };
 
-        let _ = hidden_cmd("netsh")
-            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", rule_name)])
-            .output();
-
-        let mut args = vec![
-            "advfirewall".to_string(),
-            "firewall".to_string(),
-            "add".to_string(),
-            "rule".to_string(),
-            format!("name={}", rule_name),
-            format!("dir={}", dir),
-            "action=block".to_string(),
-            format!("program={}", valid_exe),
-            "enable=yes".to_string(),
-            "profile=any".to_string(),
-            "interfacetype=any".to_string(),
-            "protocol=any".to_string(),
-            "description=KeepEye reversible bidirectional block rule".to_string(),
-        ];
-        if let Some(ip) = remote_ip {
-            args.push(format!("remoteip={}", ip));
-        }
-
-        let out = hidden_cmd("netsh")
-            .args(&args)
-            .output()
-            .map_err(|e| format!("Failed to invoke firewall: {}", e))?;
-
-        if !out.status.success() {
-            let msg = String::from_utf8_lossy(&out.stderr);
-            let fallback = String::from_utf8_lossy(&out.stdout);
-            last_err = format!("{} {}", msg.trim(), fallback.trim());
+        if let Err(e) = fw.add_block_rule(
+            &rule_name,
+            Some(valid_exe),
+            remote_ip,
+            dir,
+            "KeepEye reversible bidirectional block rule",
+        ) {
+            last_err = e;
             continue;
         }
 
-        store.upsert_audit_rule(&AuditRule {
+        created_out.push(AuditRule {
             id: rule_id,
             app_key: app_key.to_string(),
             app_name: app_name.to_string(),
@@ -242,8 +388,8 @@ fn add_bidirectional_block_rule(
             rule_name,
             original_value: "allow".to_string(),
             active: true,
-            created_at: Utc::now().timestamp(),
-        })?;
+            created_at: now,
+        });
         created += 1;
     }
 
@@ -261,17 +407,21 @@ pub fn set_app_network_blocked(
     live_pids: &[u32],
     blocked: bool,
 ) -> Result<bool, String> {
+    let fw = FirewallSession::open()?;
+
     if !blocked {
         let active_rules = store.list_active_rules_for_app_type(app_key, "firewall_app")?;
         if active_rules.is_empty() {
             let legacy_name = deterministic_rule_name("BlockApp", app_key);
-            let _ = remove_firewall_rule_by_name(&legacy_name);
+            let _ = fw.remove_rule(&legacy_name);
             return Ok(false);
         }
+        let mut removed_ids = Vec::with_capacity(active_rules.len());
         for rule in active_rules {
-            let _ = remove_firewall_rule_by_name(&rule.rule_name);
-            let _ = store.mark_audit_rule_inactive(&rule.id);
+            let _ = fw.remove_rule(&rule.rule_name);
+            removed_ids.push(rule.id);
         }
+        store.mark_audit_rules_inactive_batch(&removed_ids)?;
         return Ok(false);
     }
 
@@ -280,18 +430,27 @@ pub fn set_app_network_blocked(
         return Err("No configurable .exe component paths found".to_string());
     }
 
-    let mut created = 0usize;
+    let mut created_rules = Vec::with_capacity(targets.len() * 2);
     let mut last_err = String::new();
     for valid_exe in targets {
-        match add_bidirectional_block_rule(store, app_key, app_name, &valid_exe, None, "firewall_app") {
-            Ok(()) => created += 1,
-            Err(e) => last_err = e,
+        if let Err(e) = add_bidirectional_block_rule(
+            &fw,
+            app_key,
+            app_name,
+            &valid_exe,
+            None,
+            "firewall_app",
+            &mut created_rules,
+        ) {
+            last_err = e;
         }
     }
 
-    if created == 0 {
+    if created_rules.is_empty() {
         return Err(format!("Failed to create firewall rule (administrator privileges required): {}", last_err));
     }
+
+    store.upsert_audit_rules_batch(&created_rules)?;
 
     // Immediately terminate existing established TCP connections (e.g. Lark WebSocket/TLS sessions)
     let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, None);
@@ -304,6 +463,7 @@ pub fn ensure_blocked_components_covered(
     app_name: &str,
     live_exes: &[String],
     live_pids: &[u32],
+    has_external_tcp: bool,
 ) {
     let Ok(existing) = store.list_active_rules_for_app_type(app_key, "firewall_app") else {
         return;
@@ -315,14 +475,35 @@ pub fn ensure_blocked_components_covered(
         .iter()
         .map(|r| r.target.to_ascii_lowercase())
         .collect();
-    for exe in live_exes {
-        if let Some(valid) = canonicalize_exe_for_firewall(exe) {
-            if !covered.contains(&valid.to_ascii_lowercase()) {
-                let _ = add_bidirectional_block_rule(store, app_key, app_name, &valid, None, "firewall_app");
+    let uncovered: Vec<String> = live_exes
+        .iter()
+        .filter_map(|exe| canonicalize_exe_for_firewall(exe))
+        .filter(|valid| !covered.contains(&valid.to_ascii_lowercase()))
+        .collect();
+
+    if !uncovered.is_empty() {
+        if let Ok(fw) = FirewallSession::open() {
+            let mut created_rules = Vec::with_capacity(uncovered.len() * 2);
+            for valid in uncovered {
+                let _ = add_bidirectional_block_rule(
+                    &fw,
+                    app_key,
+                    app_name,
+                    &valid,
+                    None,
+                    "firewall_app",
+                    &mut created_rules,
+                );
+            }
+            if !created_rules.is_empty() {
+                let _ = store.upsert_audit_rules_batch(&created_rules);
             }
         }
     }
-    let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, None);
+
+    if has_external_tcp {
+        let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, None);
+    }
 }
 
 pub fn set_ip_blocked(
@@ -335,83 +516,81 @@ pub fn set_ip_blocked(
     blocked: bool,
 ) -> Result<bool, String> {
     let valid_ip = validate_ip_addr(remote_ip)?;
+    let fw = FirewallSession::open()?;
 
     if blocked {
         let targets = expand_app_exe_targets(app_name, exe_paths, live_pids);
-        let mut created = 0usize;
+        let mut created_rules = Vec::new();
         let mut last_err = String::new();
         if !targets.is_empty() {
             for valid_exe in &targets {
-                match add_bidirectional_block_rule(store, app_key, app_name, valid_exe, Some(&valid_ip), "firewall_ip") {
-                    Ok(()) => created += 1,
-                    Err(e) => last_err = e,
+                if let Err(e) = add_bidirectional_block_rule(
+                    &fw,
+                    app_key,
+                    app_name,
+                    valid_exe,
+                    Some(&valid_ip),
+                    "firewall_ip",
+                    &mut created_rules,
+                ) {
+                    last_err = e;
                 }
             }
         } else {
+            let now = Utc::now().timestamp();
             for (dir, dir_tag) in [("out", "Out"), ("in", "In")] {
                 let seed = format!("{}:{}:{}", app_key, valid_ip, dir);
                 let rule_name = deterministic_rule_name(&format!("BlockIP{}", dir_tag), &seed);
                 let rule_id = format!("fw_ip_{}_{}", app_key, deterministic_rule_name(dir_tag, &seed));
-                let _ = hidden_cmd("netsh")
-                    .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", rule_name)])
-                    .output();
-                let out = hidden_cmd("netsh")
-                    .args([
-                        "advfirewall",
-                        "firewall",
-                        "add",
-                        "rule",
-                        &format!("name={}", rule_name),
-                        &format!("dir={}", dir),
-                        "action=block",
-                        &format!("remoteip={}", valid_ip),
-                        "enable=yes",
-                        "profile=any",
-                        "interfacetype=any",
-                        "protocol=any",
-                        "description=KeepEye reversible IP block rule",
-                    ])
-                    .output()
-                    .map_err(|e| format!("Failed to invoke firewall: {}", e))?;
-                if out.status.success() {
-                    store.upsert_audit_rule(&AuditRule {
-                        id: rule_id,
-                        app_key: app_key.to_string(),
-                        app_name: app_name.to_string(),
-                        exe_path: String::new(),
-                        rule_type: "firewall_ip".to_string(),
-                        target: valid_ip.clone(),
-                        rule_name,
-                        original_value: "allow".to_string(),
-                        active: true,
-                        created_at: Utc::now().timestamp(),
-                    })?;
-                    created += 1;
-                } else {
-                    last_err = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                match fw.add_block_rule(
+                    &rule_name,
+                    None,
+                    Some(&valid_ip),
+                    dir,
+                    "KeepEye reversible IP block rule",
+                ) {
+                    Ok(()) => {
+                        created_rules.push(AuditRule {
+                            id: rule_id,
+                            app_key: app_key.to_string(),
+                            app_name: app_name.to_string(),
+                            exe_path: String::new(),
+                            rule_type: "firewall_ip".to_string(),
+                            target: valid_ip.clone(),
+                            rule_name,
+                            original_value: "allow".to_string(),
+                            active: true,
+                            created_at: now,
+                        });
+                    }
+                    Err(e) => {
+                        last_err = e;
+                    }
                 }
             }
         }
-        if created == 0 {
+        if created_rules.is_empty() {
             return Err(format!("Failed to block IP (administrator privileges required): {}", last_err));
         }
+        store.upsert_audit_rules_batch(&created_rules)?;
         let _ = win_telemetry::terminate_tcp_connections_for_pids(live_pids, Some(&valid_ip));
         Ok(true)
     } else {
         let active_rules = store.list_active_rules_for_app_type(app_key, "firewall_ip")?;
-        let mut removed = false;
+        let mut removed_ids = Vec::new();
         for rule in active_rules {
             if rule.target.eq_ignore_ascii_case(&valid_ip) {
-                let _ = remove_firewall_rule_by_name(&rule.rule_name);
-                let _ = store.mark_audit_rule_inactive(&rule.id);
-                removed = true;
+                let _ = fw.remove_rule(&rule.rule_name);
+                removed_ids.push(rule.id);
             }
         }
-        if !removed {
+        if removed_ids.is_empty() {
             let legacy_name = deterministic_rule_name("BlockIP", &format!("{}:{}", app_key, valid_ip));
             let legacy_id = format!("fw_ip_{}_{}", app_key, valid_ip.replace(':', "_"));
-            let _ = remove_firewall_rule_by_name(&legacy_name);
+            let _ = fw.remove_rule(&legacy_name);
             let _ = store.mark_audit_rule_inactive(&legacy_id);
+        } else {
+            store.mark_audit_rules_inactive_batch(&removed_ids)?;
         }
         Ok(false)
     }
@@ -481,28 +660,8 @@ pub fn diagnose_network_blocking(active_ips: &HashSet<(String, u16, String)>) ->
     warnings
 }
 
-fn remove_firewall_rule_by_name(rule_name: &str) -> Result<(), String> {
-    if !rule_name.starts_with("KeepEye_") && !rule_name.starts_with("QuietLens_") {
-        return Err("Refused to delete firewall rule not created by KeepEye".to_string());
-    }
-    let out = hidden_cmd("netsh")
-        .args([
-            "advfirewall",
-            "firewall",
-            "delete",
-            "rule",
-            &format!("name={}", rule_name),
-        ])
-        .output()
-        .map_err(|e| format!("Failed to remove firewall rule: {}", e))?;
-    if !out.status.success() {
-        let txt = String::from_utf8_lossy(&out.stdout);
-        // Ignore "no rules match" when already deleted manually
-        if !txt.to_ascii_lowercase().contains("no rules match") && !txt.contains("没有与指定标准相匹配的规则") {
-            return Err(format!("Failed to remove firewall rule: {}", txt.trim()));
-        }
-    }
-    Ok(())
+fn remove_firewall_rule_by_name(fw: &FirewallSession, rule_name: &str) -> Result<(), String> {
+    fw.remove_rule(rule_name)
 }
 
 pub fn list_startup_entries_for_app(
@@ -976,7 +1135,11 @@ pub fn terminate_pids(pids: &[u32], name: &str) -> Result<usize, String> {
     Ok(killed)
 }
 
-pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
+fn restore_audit_rule_inner(
+    store: &Store,
+    rule_id: &str,
+    fw_session: &mut Option<FirewallSession>,
+) -> Result<(), String> {
     let Some(rule) = store.get_audit_rule(rule_id)? else {
         return Err("Permission rule record not found".to_string());
     };
@@ -986,7 +1149,12 @@ pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
 
     match rule.rule_type.as_str() {
         "firewall_app" | "firewall_ip" => {
-            remove_firewall_rule_by_name(&rule.rule_name)?;
+            if fw_session.is_none() {
+                *fw_session = Some(FirewallSession::open()?);
+            }
+            if let Some(ref fw) = fw_session {
+                remove_firewall_rule_by_name(fw, &rule.rule_name)?;
+            }
         }
         "startup_reg" => {
             let backup: RegistryBackup = serde_json::from_str(&rule.original_value)
@@ -1035,12 +1203,18 @@ pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn restore_audit_rule(store: &Store, rule_id: &str) -> Result<(), String> {
+    let mut fw_session = None;
+    restore_audit_rule_inner(store, rule_id, &mut fw_session)
+}
+
 pub fn restore_all_audit_rules(store: &Store) -> Result<usize, String> {
     let rules = store.list_audit_rules(true)?;
+    let mut fw_session = None;
     let mut restored = 0usize;
     let mut errors = Vec::new();
     for r in rules {
-        match restore_audit_rule(store, &r.id) {
+        match restore_audit_rule_inner(store, &r.id, &mut fw_session) {
             Ok(()) => restored += 1,
             Err(e) => errors.push(format!("{}: {}", r.rule_name, e)),
         }
@@ -1467,4 +1641,17 @@ fn delete_reg_value(is_hklm: bool, subkey: &str, value_name: &str) -> Result<(),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_prefix_guard_only_allows_keepeye_and_legacy_quietlens() {
+        assert!(validate_keepeye_rule_prefix("KeepEye_BlockAppOut_1234").is_ok());
+        assert!(validate_keepeye_rule_prefix("QuietLens_BlockApp_5678").is_ok());
+        assert!(validate_keepeye_rule_prefix("Windows Defender Firewall Rule").is_err());
+        assert!(validate_keepeye_rule_prefix("").is_err());
+    }
 }

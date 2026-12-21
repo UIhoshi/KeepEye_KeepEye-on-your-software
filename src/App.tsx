@@ -73,6 +73,8 @@ function KeepEyeShell() {
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>("ask");
   const [scopeInput, setScopeInput] = useState("");
+  const [busyNetApps, setBusyNetApps] = useState<Record<string, boolean>>({});
+  const [busyIps, setBusyIps] = useState<Record<string, boolean>>({});
   const [storedScheme, setStoredScheme] = useState<"light" | "dark" | null>(() =>
     typeof window !== "undefined" ? readStoredScheme() : null
   );
@@ -278,23 +280,42 @@ function KeepEyeShell() {
 
   const handleToggleNetBlock = async (blocked: boolean) => {
     if (!detail) return;
+    const key = detail.summary.app_key;
+    if (busyNetApps[key]) return;
+    setBusyNetApps((prev) => ({ ...prev, [key]: true }));
     try {
-      await api.setAppNetworkBlocked(detail.summary.app_key, blocked);
-      await Promise.all([refreshAll(), refreshDetail(detail.summary.app_key)]);
+      await api.setAppNetworkBlocked(key, blocked);
+      await Promise.all([refreshAll(), refreshDetail(key)]);
       pushToast(blocked ? `${detail.summary.name} · ${t.blocked}` : `${detail.summary.name} · OK`);
     } catch (err) {
       pushToast(String(err), true);
+    } finally {
+      setBusyNetApps((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
     }
   };
 
   const handleToggleIpBlock = async (ip: string, blocked: boolean) => {
     if (!detail) return;
+    const appKey = detail.summary.app_key;
+    const ipKey = `${appKey}:${ip}`;
+    if (busyIps[ipKey]) return;
+    setBusyIps((prev) => ({ ...prev, [ipKey]: true }));
     try {
-      await api.setIpBlocked(detail.summary.app_key, ip, blocked);
-      await Promise.all([refreshAll(), refreshDetail(detail.summary.app_key)]);
+      await api.setIpBlocked(appKey, ip, blocked);
+      await Promise.all([refreshAll(), refreshDetail(appKey)]);
       pushToast(blocked ? `${ip} · ${t.blocked}` : `${ip} · OK`);
     } catch (err) {
       pushToast(String(err), true);
+    } finally {
+      setBusyIps((prev) => {
+        const next = { ...prev };
+        delete next[ipKey];
+        return next;
+      });
     }
   };
 
@@ -406,6 +427,16 @@ function KeepEyeShell() {
   };
 
   const hasHighAnomaly = detail?.anomalies.some((a) => a.severity === "high") ?? false;
+  const activeNetBusy = detail ? Boolean(busyNetApps[detail.summary.app_key]) : false;
+  const activeBusyIps: Record<string, boolean> = {};
+  if (detail) {
+    const prefix = `${detail.summary.app_key}:`;
+    for (const [k, v] of Object.entries(busyIps)) {
+      if (v && k.startsWith(prefix)) {
+        activeBusyIps[k.slice(prefix.length)] = true;
+      }
+    }
+  }
 
   return (
     <div className="app-shell">
@@ -444,6 +475,7 @@ function KeepEyeShell() {
             <>
               <AppHeaderStrip
                 detail={detail}
+                netBusy={activeNetBusy}
                 onTogglePin={() => void handleTogglePin()}
                 onToggleNetBlock={(b) => void handleToggleNetBlock(b)}
                 onToggleSuspend={() => void handleToggleSuspend()}
@@ -499,10 +531,12 @@ function KeepEyeShell() {
                   <div className="overview-row-bottom">
                     <OutboundIpPanel
                       ips={detail.outbound_ips}
+                      busyIps={activeBusyIps}
                       onToggleBlockIp={(ip, b) => void handleToggleIpBlock(ip, b)}
                     />
                     <PermissionsPanel
                       detail={detail}
+                      netBusy={activeNetBusy}
                       onToggleNetBlock={(b) => void handleToggleNetBlock(b)}
                       onToggleFirstStartup={(enable) => {
                         const first = detail.permissions.startup_entries[0];
@@ -600,6 +634,7 @@ function KeepEyeShell() {
               {activeTab === "network" && (
                 <OutboundIpPanel
                   ips={detail.outbound_ips}
+                  busyIps={activeBusyIps}
                   onToggleBlockIp={(ip, b) => void handleToggleIpBlock(ip, b)}
                   expanded
                 />
@@ -608,6 +643,7 @@ function KeepEyeShell() {
               {activeTab === "permissions" && (
                 <PermissionsDeepView
                   detail={detail}
+                  netBusy={activeNetBusy}
                   onToggleNetBlock={(b) => void handleToggleNetBlock(b)}
                   onToggleStartup={(e, en) => void handleToggleStartup(e, en)}
                   onTogglePrivacy={(c, a) => void handleTogglePrivacy(c, a)}
